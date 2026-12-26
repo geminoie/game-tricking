@@ -578,18 +578,21 @@ impl ParkourWorld {
                 if com_vel.y > 0.25 && !self.trunk_on_floor() {
                     return input;
                 }
+                let rolls_out = self.can_safety_roll(&input, telem, false);
                 if self.fall.air_time > 0.12 {
-                    if let Some(reaction) =
-                        self.forecast_landing(com_pos, com_vel, self.fall.tuck_time > 0.0).and_then(|f| detect_emergency(&self.foreseen(f)))
-                    {
-                        self.fall.reaction = reaction;
-                        self.begin_fall_phase(FallPhase::Bracing);
-                        self.fall.impact_speed = (-com_vel.y).max(0.0);
-                        return LimbInput::default();
+                    if let Some(forecast) = self.forecast_landing(com_pos, com_vel, self.fall.tuck_time > 0.0) {
+                        let rollable_drop = rolls_out && forecast.impact_speed <= 12.0;
+                        if !rollable_drop {
+                            if let Some(reaction) = detect_emergency(&self.foreseen(forecast)) {
+                                self.fall.reaction = reaction;
+                                self.begin_fall_phase(FallPhase::Bracing);
+                                self.fall.impact_speed = (-com_vel.y).max(0.0);
+                                return LimbInput::default();
+                            }
+                        }
                     }
                 }
                 let tipped = self.fall.tilt.cos() < LANDABLE_UP;
-                let rolls_out = input.torso_pitch > 0.35 && telem.torso_up_dot > 0.10;
                 let came_down = landed_after > 0.10 && com_vel.y < -1.0;
                 if came_down {
                     self.fall.landing_watch = LANDING_WATCH;

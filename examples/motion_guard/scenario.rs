@@ -600,7 +600,9 @@ pub const SCENARIOS: &[Scenario] = &[
             match m.t {
                 t if t < 0.35 => go(0.0, 1.0),
                 t if t < 0.48 => LimbInput { push_off: true, ..go(0.0, 1.0) },
-                _ if down || m.world.parkour_roll_timer > 0.0 => LimbInput { torso_pitch: 0.9, ..go(0.0, 1.0) },
+                _ if down || m.world.parkour_roll_timer > 0.0 => {
+                    LimbInput { torso_pitch: 0.9, arm_tuck: true, ..go(0.0, 1.0) }
+                }
                 _ => go(0.0, 1.0),
             }
         },

@@ -1645,6 +1645,7 @@ fn capture_demo_driver_system(
                     LimbInput {
                         move_dir: [0.0, 1.0],
                         torso_pitch: 0.9,
+                        arm_tuck: true,
                         ..Default::default()
                     }
                 } else {

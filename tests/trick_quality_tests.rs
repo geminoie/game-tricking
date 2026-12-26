@@ -688,5 +688,221 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
     }
 }
 
+#[test]
+fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
+    use game_tricking::falling::FallPhase;
+
+    // 1. Holding ONLY Bend (I) without Tuck (Shift) keeps legs straight -> save roll MUST FAIL!
+    {
+        let mut world = ParkourWorld::new_at(vector![0.0, 0.94, 4.5]);
+        let mut detector = TrickDetector::new(55.0);
+        let mut rolled = false;
+        for i in 0..180 {
+            let t = i as f32 * DT;
+            let pre = world.compute_telemetry();
+            let input = if t < 0.35 {
+                run()
+            } else if t < 0.48 {
+                LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() }
+            } else if !pre.feet_grounded && pre.pelvis_vel[1] < -0.5 {
+                // Bend ONLY (no arm_tuck!)
+                LimbInput { move_dir: [0.0, 1.0], torso_pitch: 0.9, ..Default::default() }
+            } else {
+                run()
+            };
+            let telem = world.step(DT, input);
+            detector.update(DT, DT, &telem, &input);
+            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+                rolled = true;
+            }
+        }
+        let tricks: Vec<_> = detector.completed_history.iter().map(|c| c.trick.clone()).collect();
+        assert!(!rolled, "Holding Bend alone without Tuck must NOT execute a safety roll");
+        assert!(
+            !tricks.contains(&RecognizedTrick::ParkourRoll),
+            "Bend alone without Tuck must NOT award ParkourRoll (got {tricks:?})"
+        );
+    }
+
+    // 2. Falling BACKWARD (under-rotated backflip) while holding Bend + Tuck MUST NOT trigger a
+    //    save roll and MUST NOT magically pull the character forward!
+    {
+        let mut world = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        for _ in 0..10 {
+            world.step(DT, LimbInput::default());
+        }
+        world.launch_body(
+            vector![0.0, 1.9, 0.0],
+            Rotation::from_euler_angles(0.5, 0.0, 0.0),
+            vector![0.0, 2.6, 0.8], // moving backward (+Z while facing -Z)
+            vector![5.0, 0.0, 0.0], // pitching backward
+        );
+        let mut rolled = false;
+        let mut fell = false;
+        let mut touched_ground = false;
+        let mut max_air_fwd_com = f32::NEG_INFINITY;
+        for _ in 0..160 {
+            let input = LimbInput {
+                move_dir: [0.0, 1.0],
+                torso_pitch: 1.0,
+                arm_tuck: true,
+                ..Default::default()
+            };
+            let telem = world.step(DT, input);
+            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+                rolled = true;
+            }
+            if telem.fall_phase == FallPhase::Limp {
+                fell = true;
+            }
+            if telem.feet_grounded || telem.hands_grounded || telem.height_above_ground < 0.65 || fell {
+                touched_ground = true;
+            }
+            if !touched_ground {
+                // Facing -Z, so forward CoM speed is -com_vel.z (must stay negative/backward in flight!)
+                let (_, com_vel) = world.compute_com_state();
+                max_air_fwd_com = max_air_fwd_com.max(-com_vel.z);
+            }
+        }
+        let (end_com, _) = world.compute_com_state();
+        assert!(!rolled, "Under-rotated backward fall must NEVER trigger a forward safety roll");
+        assert!(fell, "Under-rotated backward fall must still end in a fall even when holding Bend+Tuck");
+        assert!(
+            max_air_fwd_com < -0.5 && end_com.z > 0.15,
+            "Backward fall must stay moving backward and land behind start (max_air_fwd={max_air_fwd_com:+.2}m/s, end_z={:+.2}m)",
+            end_com.z
+        );
+    }
+
+    // 3. Backward-leaning drop moving backward while holding Bend + Tuck MUST NOT trigger a save roll!
+    {
+        let mut world = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        for _ in 0..10 {
+            world.step(DT, LimbInput::default());
+        }
+        world.launch_body(
+            vector![0.0, 1.5, 0.0],
+            Rotation::from_euler_angles(0.32, 0.0, 0.0), // leaning backward ~18 deg
+            vector![0.0, -1.8, 1.0],                     // moving backward (+Z)
+            vector![1.8, 0.0, 0.0],                      // tipping backward
+        );
+        let mut rolled = false;
+        let mut fell = false;
+        for _ in 0..140 {
+            let input = LimbInput {
+                move_dir: [0.0, 1.0],
+                torso_pitch: 1.0,
+                arm_tuck: true,
+                ..Default::default()
+            };
+            let telem = world.step(DT, input);
+            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+                rolled = true;
+            }
+            if telem.fall_phase.is_down() || telem.fall_phase == FallPhase::Bracing {
+                fell = true;
+            }
+        }
+        assert!(!rolled, "Backward-leaning fall must NOT trigger a safety roll");
+        assert!(fell, "Backward-leaning fall must fall honestly instead of being magically saved");
+    }
+
+    // 4. Stationary vertical drop (zero forward momentum) holding Bend + Tuck MUST NOT magically
+    //    pull the character forward into a safety roll!
+    {
+        let mut world = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        for _ in 0..10 {
+            world.step(DT, LimbInput::default());
+        }
+        world.launch_body(
+            vector![0.0, 2.2, 0.0],
+            Rotation::identity(),
+            vector![0.0, -1.5, 0.0],
+            vector![0.0, 0.0, 0.0],
+        );
+        let mut rolled = false;
+        for _ in 0..120 {
+            let input = LimbInput {
+                torso_pitch: 1.0,
+                arm_tuck: true,
+                ..Default::default()
+            };
+            let telem = world.step(DT, input);
+            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+                rolled = true;
+            }
+        }
+        assert!(!rolled, "Stationary vertical drop with zero forward momentum must NOT trigger a forward safety roll");
+    }
+
+    // 5. Valid forward running jump + Bend AND Tuck SUCCEEDS with tucked legs, grounded palms,
+    //    head protected off the floor, and clean upright sprint exit!
+    {
+        let mut world = ParkourWorld::new_at(vector![0.0, 0.94, 4.5]);
+        let mut detector = TrickDetector::new(55.0);
+        let mut rolled = false;
+        let mut min_hand_y = f32::MAX;
+        let mut min_palm_y = 1.0_f32;
+        let mut min_vis_head_y = f32::MAX;
+        let mut peak_knee_deg = 0.0_f32;
+        let mut worst_clear = f32::MAX;
+
+        for i in 0..200 {
+            let t = i as f32 * DT;
+            let pre = world.compute_telemetry();
+            let input = if t < 0.35 {
+                run()
+            } else if t < 0.48 {
+                LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() }
+            } else if (!rolled && !pre.feet_grounded && pre.pelvis_vel[1] < -0.5)
+                || (rolled && world.parkour_roll_timer > 0.0)
+            {
+                LimbInput {
+                    move_dir: [0.0, 1.0],
+                    torso_pitch: 0.9,
+                    arm_tuck: true,
+                    ..Default::default()
+                }
+            } else {
+                run()
+            };
+            let telem = world.step(DT, input);
+            detector.update(DT, DT, &telem, &input);
+            if telem.just_rolled {
+                rolled = true;
+            }
+            if world.parkour_roll_timer > 0.0 {
+                let ja = world.measure_joint_angles();
+                peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
+                let sc = world.measure_self_clearances();
+                worst_clear = worst_clear.min(sc.worst_clearance);
+                let pose = world.rendered_bones();
+                let joints = pose.joints();
+                min_vis_head_y = min_vis_head_y.min(joints[4].y);
+                min_hand_y = min_hand_y.min(joints[8].y).min(joints[12].y);
+                if joints[8].y < 0.14 {
+                    min_palm_y = min_palm_y.min(pose.palm_normal(false).y);
+                }
+                if joints[12].y < 0.14 {
+                    min_palm_y = min_palm_y.min(pose.palm_normal(true).y);
+                }
+            }
+        }
+        let end = world.compute_telemetry();
+        let tricks: Vec<_> = detector.completed_history.iter().map(|c| c.trick.clone()).collect();
+        println!(
+            "[safety-roll] rolled={rolled}, tricks={tricks:?}, knee={peak_knee_deg:.1}deg, hand_y={min_hand_y:.3}m, palm_y={min_palm_y:+.2}, head_y={min_vis_head_y:.3}m, clear={worst_clear:+.3}m, end_up={:.2}",
+            end.torso_up_dot
+        );
+        assert!(rolled && tricks.contains(&RecognizedTrick::ParkourRoll), "Bend+Tuck forward landing must execute ParkourRoll");
+        assert!(peak_knee_deg >= 105.0, "Safety roll legs must tuck tightly (got {peak_knee_deg:.1}deg)");
+        assert!(min_hand_y <= 0.14 && min_palm_y <= -0.70, "Hands must plant palm-down on floor (y={min_hand_y:.3}m, palm={min_palm_y:+.2})");
+        assert!(min_vis_head_y >= 0.22, "Head must stay safely off the floor (y={min_vis_head_y:.3}m)");
+        assert!(worst_clear >= -0.005, "Safety roll must avoid limb self-collision (worst={worst_clear:+.3}m)");
+        assert!(end.torso_up_dot >= 0.85, "Must exit cleanly upright into sprint (end_up={:.2})", end.torso_up_dot);
+    }
+}
+
+
 
 

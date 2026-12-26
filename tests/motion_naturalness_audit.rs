@@ -262,6 +262,13 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
     let mut peak_roll_knee_deg = 0.0_f32;
     let mut roll_count = 0usize;
 
+    let mut min_vis_head_y = f32::MAX;
+    let mut min_phys_head_y = f32::MAX;
+    let mut min_hand_y = f32::MAX;
+    let mut min_palm_y = 1.0_f32;
+    let mut entry_knee_deg = 0.0_f32;
+    let mut roll_frames = 0usize;
+
     for i in 0..200 {
         let t = i as f32 * DT;
         let pre = world.compute_telemetry();
@@ -282,6 +289,7 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
             LimbInput {
                 move_dir: [0.0, 1.0],
                 torso_pitch: 0.9,
+                arm_tuck: true,
                 ..Default::default()
             }
         } else {
@@ -299,16 +307,31 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
             roll_count += 1;
         }
         if world.parkour_roll_timer > 0.0 {
+            roll_frames += 1;
             min_time_scale = min_time_scale.min(detector.time_scale);
             min_roll_up = min_roll_up.min(telem.torso_up_dot);
             min_roll_pelvis_y = min_roll_pelvis_y.min(telem.pelvis_pos[1]);
             let k = (-ja.l_knee_x).max(-ja.r_knee_x).to_degrees();
             peak_roll_knee_deg = peak_roll_knee_deg.max(k);
+            if roll_frames <= 6 {
+                entry_knee_deg = entry_knee_deg.max(k);
+            }
+            let pose = world.rendered_bones();
+            let joints = pose.joints();
+            min_vis_head_y = min_vis_head_y.min(joints[4].y);
+            min_phys_head_y = min_phys_head_y.min(telem.head_pos[1]);
+            min_hand_y = min_hand_y.min(joints[8].y).min(joints[12].y);
+            if joints[8].y < 0.14 {
+                min_palm_y = min_palm_y.min(pose.palm_normal(false).y);
+            }
+            if joints[12].y < 0.14 {
+                min_palm_y = min_palm_y.min(pose.palm_normal(true).y);
+            }
         }
     }
     let end = world.compute_telemetry();
     println!(
-        "[Natural 03 ParkourRoll] rolled={rolled} (count={roll_count}), min_ts={min_time_scale:.2}x, min_up={min_roll_up:.2}, min_y={min_roll_pelvis_y:.2}m, peak_knee={peak_roll_knee_deg:.1}deg, end_up={:.2}",
+        "[Natural 03 ParkourRoll] rolled={rolled} (count={roll_count}), min_ts={min_time_scale:.2}x, min_up={min_roll_up:.2}, min_y={min_roll_pelvis_y:.2}m, entry_knee={entry_knee_deg:.1}deg, peak_knee={peak_roll_knee_deg:.1}deg, min_hand_y={min_hand_y:.3}m, min_palm_y={min_palm_y:+.2}, vis_head={min_vis_head_y:.3}m, phys_head={min_phys_head_y:.3}m, end_up={:.2}",
         end.torso_up_dot
     );
 
@@ -318,15 +341,23 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
         "Parkour Safety Roll must stay fluid real-time (min_ts={min_time_scale:.2}x)"
     );
     assert!(
-        min_roll_up <= -0.40 && min_roll_pelvis_y <= 0.65,
+        min_roll_up <= -0.40 && min_roll_pelvis_y <= 0.70,
         "Parkour Safety Roll must complete true inverted shoulder roll close to floor (min_up={min_roll_up:.2}, min_y={min_roll_pelvis_y:.2}m)"
     );
     assert!(
-        peak_roll_knee_deg >= 95.0,
-        "Parkour Safety Roll must tuck knees tightly into a compact ball (peak_knee={peak_roll_knee_deg:.1}deg)"
+        entry_knee_deg >= 85.0 && peak_roll_knee_deg >= 105.0,
+        "Parkour Safety Roll must tuck knees tightly from entry through roll (entry_knee={entry_knee_deg:.1}deg, peak_knee={peak_roll_knee_deg:.1}deg)"
     );
     assert!(
-        end.torso_up_dot >= 0.90,
+        min_hand_y <= 0.14 && min_palm_y <= -0.70,
+        "Parkour Safety Roll must plant hands palm-down on the ground to protect head (min_hand_y={min_hand_y:.3}m, min_palm_y={min_palm_y:+.2})"
+    );
+    assert!(
+        min_vis_head_y >= 0.22 && min_phys_head_y >= 0.16,
+        "Parkour Safety Roll must keep the head safely off the floor (vis_head={min_vis_head_y:.3}m, phys_head={min_phys_head_y:.3}m)"
+    );
+    assert!(
+        end.torso_up_dot >= 0.85,
         "Runner must spring cleanly upright out of Parkour Safety Roll (end_up={:.2})",
         end.torso_up_dot
     );

@@ -476,10 +476,11 @@ fn pilot_p17_parkour_safety_roll_and_side_sweep_speed_vault() {
         } else if (!rolled && !pre.feet_grounded && pre.pelvis_vel[1] < -0.5)
             || (rolled && world.parkour_roll_timer > 0.0)
         {
-            // Hold Bend Forward (I) during descent & roll to flow smoothly into Parkour Safety Roll, then release to sprint out!
+            // Hold Bend Forward (I) + Tuck (Shift) during descent & roll to flow smoothly into Parkour Safety Roll, then release to sprint out!
             LimbInput {
                 move_dir: [0.0, 1.0],
                 torso_pitch: 0.9,
+                arm_tuck: true,
                 ..Default::default()
             }
         } else {

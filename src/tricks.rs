@@ -325,12 +325,12 @@ impl TrickDetector {
             || (self.had_vault
                 && telem.torso_up_dot > 0.20
                 && (l_com_mag < 14.0 || (telem.torso_up_dot > 0.45 && no_trick_input)));
-        // Holding Bend (I) without hands-down while descending from a plain jump to prepare a Safety Roll
-        // should NOT trigger false slow-mo before touchdown!
+        // Holding Bend (I) + Tuck (Shift) without hands-down while descending from a plain jump
+        // to prepare a Safety Roll should NOT trigger false slow-mo before touchdown!
         let preparing_roll = input.torso_pitch > 0.35
             && input.arm_raise >= -0.25
             && l_com_mag < 7.5
-            && telem.torso_up_dot > 0.30
+            && telem.torso_up_dot > 0.25
             && self.flip_deg < 45.0;
         let acrobatic_air = airborne
             && !in_plain_vault

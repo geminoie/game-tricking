@@ -519,7 +519,8 @@ pub fn spawn_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                      - SIDEFLIP:      Run [W] -> [J/L] + [Space] together -> Tuck [Shift]\n\
                      - B-TWIST:       Run [W] -> Dip [I] + Head [Q/E] + [Space] -> Wrap [Shift + Q/E]\n\
                      - WALL-KICK FLIP:Jump at Wall -> [Space + K/Q] -> Tuck [Shift]\n\
-                     - SPEED VAULT:   Sprint at Crate or Gold Rail -> Hold [O] + [Space]",
+                     - SPEED VAULT:   Sprint at Crate or Gold Rail -> Hold [O] + [Space]\n\
+                     - SAFETY ROLL:   Drop moving forward -> Hold Bend [I] + Tuck [Shift]",
                 ),
                 TextFont {
                     font_size: 10.2,

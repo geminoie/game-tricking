@@ -511,18 +511,25 @@ impl ParkourWorld {
         let telem = self.compute_telemetry();
         let wants_plant =
             input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
-        let in_plant = self.fall.phase == FallPhase::None
+        let roll_u = self.parkour_roll_progress();
+        let in_roll_plant = self.fall.phase == FallPhase::None
+            && !self.vault.is_active()
+            && self.parkour_roll_timer > 0.0
+            && roll_u < 0.46
+            && !telem.wall_contact;
+        let in_cart_plant = self.fall.phase == FallPhase::None
             && !self.vault.is_active()
             && self.parkour_roll_timer <= 0.0
             && !telem.wall_contact
             && (self.cartwheel_active || self.cartwheel_snapdown_timer > 0.0 || wants_plant);
+        let in_plant = in_cart_plant || in_roll_plant;
         if !in_plant && self.ground_hands.iter().all(Option::is_none) {
             self.ground_hand_drop = (self.ground_hand_drop - dt * 4.5).max(0.0);
             self.ground_hand_released = [false; 2];
             return;
         }
         // Reset per-hand release lock once the body returns upright so continuous cartwheels re-latch cleanly.
-        if telem.torso_up_dot > 0.35 && !telem.hands_grounded {
+        if !in_roll_plant && telem.torso_up_dot > 0.35 && !telem.hands_grounded {
             self.ground_hand_released = [false; 2];
         }
         // Compute un-dropped base joints first so pelvis drop is derived cleanly from raw reach.
@@ -534,17 +541,22 @@ impl ParkourWorld {
         let upright_lunge = telem.feet_grounded && telem.torso_up_dot > 0.35;
         let fallback_dir = Vec3::from_array(self.cartwheel_travel_dir);
         let snap_rising = self.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot > -0.25;
-        let can_latch = in_plant
-            && !pushing_off
-            && !upright_lunge
-            && !snap_rising
-            && (self.cartwheel_snapdown_timer <= 0.0 || self.cartwheel_snapdown_timer > 0.25)
-            && !(self.cartwheel_inverted && telem.torso_up_dot > 0.05);
+        let can_latch = if in_roll_plant {
+            roll_u < 0.38 && !pushing_off
+        } else {
+            in_cart_plant
+                && !pushing_off
+                && !upright_lunge
+                && !snap_rising
+                && (self.cartwheel_snapdown_timer <= 0.0 || self.cartwheel_snapdown_timer > 0.25)
+                && !(self.cartwheel_inverted && telem.torso_up_dot > 0.05)
+        };
 
         // Compute how much the rendered pelvis must seat down so the glTF arm (0.46 m) matches
         // the physics arm's floor contact while a hand is bearing weight on the ground.
+        // Never drop pelvis during a safety roll (head must stay safely clear of the concrete!).
         let mut target_drop = 0.0_f32;
-        if !pushing_off && !snap_rising && telem.torso_up_dot < 0.25 {
+        if in_cart_plant && !pushing_off && !snap_rising && telem.torso_up_dot < 0.25 {
             for (k, (root, mid, end)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
                 let s = raw_joints[root];
                 let w = raw_joints[end];
@@ -574,6 +586,9 @@ impl ParkourWorld {
         let drop_rate = if target_drop > prev_drop { 4.2 } else { 4.5 };
         self.ground_hand_drop = prev_drop + (target_drop - prev_drop).clamp(-drop_rate * dt, drop_rate * dt);
 
+        let roll_fwd = Vec3::new(-self.facing_yaw.sin(), 0.0, -self.facing_yaw.cos());
+        let roll_right = Vec3::new(self.facing_yaw.cos(), 0.0, -self.facing_yaw.sin());
+
         // Shift raw joints by the updated drop to evaluate reach and latch spots accurately.
         let drop_vec = Vec3::Y * self.ground_hand_drop;
         for (k, (root, mid, end)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
@@ -588,12 +603,14 @@ impl ParkourWorld {
 
             match &mut self.ground_hands[k] {
                 None => {
-                    if can_latch
-                        && !self.ground_hand_released[k]
-                        && (vis_clear <= 0.14 || phys_clear <= 0.12)
-                    {
+                    let latch_near = if in_roll_plant {
+                        (vis_clear <= 0.16 || phys_clear <= 0.14) && (w - s).dot(roll_fwd) >= -0.05
+                    } else {
+                        vis_clear <= 0.14 || phys_clear <= 0.12
+                    };
+                    if can_latch && !self.ground_hand_released[k] && latch_near {
                         let mut at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
-                        if self.cartwheel_from_bend {
+                        if in_cart_plant && self.cartwheel_from_bend {
                             // Align bending-cartwheel hands straight front-and-back along the center
                             // travel line: lead hand close in front on center, trailing hand ~1 foot
                             // (~0.30 m) straight forward from it.
@@ -617,12 +634,22 @@ impl ParkourWorld {
                             }
                         }
                         if (at - s).length() <= reach + 0.05 {
-                            let fingers = crate::character::ground_hand_fingers(
-                                k,
-                                raw_base.rot[mid],
-                                raw_base.rot[2],
-                                fallback_dir,
-                            );
+                            let fingers = if in_roll_plant {
+                                // Parkour diamond/angled hand-plant: left fingers forward-left,
+                                // right fingers angled slightly left to guide onto the right shoulder.
+                                if k == 0 {
+                                    (roll_fwd * 0.94 - roll_right * 0.34).normalize()
+                                } else {
+                                    (roll_fwd * 0.86 - roll_right * 0.51).normalize()
+                                }
+                            } else {
+                                crate::character::ground_hand_fingers(
+                                    k,
+                                    raw_base.rot[mid],
+                                    raw_base.rot[2],
+                                    fallback_dir,
+                                )
+                            };
                             self.ground_hands[k] = Some(crate::physics::GroundHand {
                                 at: at.to_array(),
                                 fingers: fingers.to_array(),
@@ -635,13 +662,18 @@ impl ParkourWorld {
                 Some(h) => {
                     let at = Vec3::from_array(h.at);
                     let dist = (at - s).length();
-                    let phys_lifted = phys_clear > 0.145 && self.cartwheel_hand_anchor[k].is_none();
-                    let should_lift = !in_plant
-                        || pushing_off
-                        || snap_rising
-                        || phys_lifted
-                        || dist > reach + 0.035
-                        || (self.cartwheel_inverted && telem.torso_up_dot > 0.10 && vis_clear > 0.13);
+                    let should_lift = if in_roll_plant {
+                        dist > reach + 0.02 || roll_u >= 0.40 || (at - s).dot(roll_fwd) < -0.18
+                    } else if !in_plant {
+                        true
+                    } else {
+                        let phys_lifted = phys_clear > 0.145 && self.cartwheel_hand_anchor[k].is_none();
+                        pushing_off
+                            || snap_rising
+                            || phys_lifted
+                            || dist > reach + 0.035
+                            || (self.cartwheel_inverted && telem.torso_up_dot > 0.10 && vis_clear > 0.13)
+                    };
                     if should_lift {
                         h.lifting = true;
                         self.ground_hand_released[k] = true;

@@ -81,10 +81,10 @@ trunk build --release
 | :--- | :--- | :--- |
 | `W / A / S / D` | `MOVE` Thumbstick | Camera-relative Walk / Run (subconscious coordinates gait & heading) |
 | `Q / E` | `HEAD L / R` | Turn Head (pans head-orbit camera & initiates twist during flips) |
-| `I / K` | `BEND / ARCH` | Bend Forward (also Parkour Safety Roll on hard landing) / Arch Back |
+| `I / K` | `BEND / ARCH` | Bend Forward (combine with `Shift` Tuck for Parkour Safety Roll) / Arch Back |
 | `J / L` | `ROLL L / R` | Roll Torso Left / Right |
 | `U / O` | `ARMS UP / PLANT` | Raise Arms Overhead / Plant Hands (Cart-Full entry & Speed Vault) |
-| `Shift` | `TUCK` | Grounded Tuck Crouch / Airborne Tight Wrap (accelerates existing spin) |
+| `Shift` | `TUCK` | Grounded Tuck Crouch / Airborne Tight Wrap / Parkour Safety Roll (with `I` Bend) |
 | `1 / 2` | `KICK L / R` | Kick Left / Right Leg |
 | `Space` | `PUSH` | Push Off the ground: crouch, then extend (Jump / Kicker Launch / Speed Vault / Wall-Kick). With no foot down it only makes the body twitch |
 | `G` | `GET UP` Button | Get Up after a fall (the only input that works while down; unlocks 1 to 2 s after impact) |
@@ -107,7 +107,7 @@ A flip starts from a body part that is still moving when the feet push: press th
 - **Butterfly Twist (B-Twist)**: Run `[W]` -> Dip `[I]` + Head `[Q/E]` + `[Space]` -> Wrap `[Shift + Q/E]`.
 - **Wall-Kick Flip**: Jump toward any brick wall -> Tap `[Space + K/Q]` on wall contact -> Tuck `[Shift]`.
 - **Speed Vault (1.0x Full Speed)**: Sprint at the teal crate or gold steel rail -> Hold `[O]` Plant + `[Space]`.
-- **Parkour Safety Roll (1.0x Full Speed)**: Jump or drop at speed -> Hold `[I]` Bend on touchdown to roll 360° smoothly back into a sprint.
+- **Parkour Safety Roll (1.0x Full Speed)**: Jump or drop moving forward -> Hold `[I]` Bend + `[Shift]` Tuck on touchdown to plant hands, tuck tightly, and roll 360° over the shoulder smoothly back into a sprint.
 - **Kicker Ramp Big Air**: Sprint up the hazard-striped ramp on the left lane -> Press `[Space]` (+ flip input) at the lip.
 
 ### Falling
