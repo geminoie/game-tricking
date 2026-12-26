@@ -503,8 +503,9 @@ impl ParkourWorld {
         pose
     }
 
-    /// Latches each rendered hand at its floor contact spot during a cartwheel / hand-plant and
-    /// holds it stationary with a flat downward palm until that hand genuinely lifts off again.
+    /// Guides each rendered hand smoothly onto its floor contact spot during a cartwheel /
+    /// hand-plant, locks it stationary with a flat downward palm while weight-bearing, and
+    /// releases it smoothly on takeoff without position snaps or forearm flips.
     pub(crate) fn update_ground_hands(&mut self, dt: f32, input: &LimbInput) {
         const GROUND_PALM_H: f32 = 0.036;
         const MAX_DROP: f32 = 0.12;
@@ -523,7 +524,10 @@ impl ParkourWorld {
             && !telem.wall_contact
             && (self.cartwheel_active || self.cartwheel_snapdown_timer > 0.0 || wants_plant);
         let in_plant = in_cart_plant || in_roll_plant;
-        if !in_plant && self.ground_hands.iter().all(Option::is_none) {
+        if !in_plant
+            && self.ground_hands.iter().all(Option::is_none)
+            && self.ground_hand_rot.iter().all(Option::is_none)
+        {
             self.ground_hand_drop = (self.ground_hand_drop - dt * 4.5).max(0.0);
             self.ground_hand_released = [false; 2];
             return;
@@ -564,9 +568,10 @@ impl ParkourWorld {
                 let floor = self.sample_surface_y(w.x, w.y + 0.35, w.z, 2.0);
                 let phys_pos = if k == 0 { telem.left_hand_pos } else { telem.right_hand_pos };
                 let phys_clear = phys_pos[1] - floor;
-                let locked = self.ground_hands[k].is_some_and(|h| !h.lifting);
+                let clear = phys_clear.min(w.y - floor);
+                let locked = self.ground_hands[k].is_some_and(|h| h.planted && !h.lifting);
                 let near_contact =
-                    can_latch && !self.ground_hand_released[k] && (phys_clear <= 0.18 || w.y - floor <= 0.22);
+                    can_latch && !self.ground_hand_released[k] && clear <= 0.42;
                 if locked || near_contact {
                     let target_xz = self.ground_hands[k]
                         .map(|h| Vec3::new(h.at[0], floor + GROUND_PALM_H, h.at[2]))
@@ -574,10 +579,10 @@ impl ParkourWorld {
                     let horiz = (target_xz.x - s.x).hypot(target_xz.z - s.z);
                     let max_vert = ((reach * 0.98).powi(2) - horiz.min(reach * 0.95).powi(2)).max(0.0).sqrt();
                     let need = (s.y - (floor + GROUND_PALM_H) - max_vert).clamp(0.0, MAX_DROP);
-                    let ramp = if locked || phys_clear <= 0.13 {
+                    let ramp = if locked {
                         1.0
                     } else {
-                        ((0.22 - phys_clear.min(w.y - floor)) / 0.09).clamp(0.0, 1.0)
+                        smootherstep((0.42 - clear) / 0.30)
                     };
                     target_drop = target_drop.max(need * ramp);
                 }
@@ -591,6 +596,47 @@ impl ParkourWorld {
 
         // Shift raw joints by the updated drop to evaluate reach and latch spots accurately.
         let drop_vec = Vec3::Y * self.ground_hand_drop;
+        let tdir = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or_zero();
+        let tside = Vec3::new(-tdir.z, 0.0, tdir.x);
+        // Compute centered landing XZ for a given hand (aligning bend cartwheels front-and-back).
+        let compute_land_xz = |k: usize, w: Vec3, other: Option<crate::physics::GroundHand>| -> Vec3 {
+            let mut land = Vec3::new(w.x, 0.0, w.z);
+            if in_cart_plant && self.cartwheel_from_bend && tdir.length_squared() > 0.5 {
+                let is_trailing = (self.cartwheel_roll_sign >= 0.0 && k == 1)
+                    || (self.cartwheel_roll_sign < 0.0 && k == 0);
+                let ref_xz = other
+                    .map(|oh| Vec3::new(oh.at[0], 0.0, oh.at[2]))
+                    .unwrap_or(Vec3::new(raw_joints[0].x, 0.0, raw_joints[0].z));
+                let rel = land - ref_xz;
+                let mut along = rel.dot(tdir);
+                if is_trailing && other.is_some() {
+                    // Place trailing hand at least ~1 foot (0.30 m) straight forward of lead hand
+                    along = along.max(0.30);
+                }
+                let lat = rel.dot(tside).clamp(-0.03, 0.03);
+                land = ref_xz + tdir * along + tside * lat;
+            }
+            land
+        };
+        let compute_fingers = |k: usize, mid: usize| -> Vec3 {
+            if in_roll_plant {
+                // Parkour diamond/angled hand-plant: left fingers forward-left,
+                // right fingers angled slightly left to guide onto the right shoulder.
+                if k == 0 {
+                    (roll_fwd * 0.94 - roll_right * 0.34).normalize()
+                } else {
+                    (roll_fwd * 0.86 - roll_right * 0.51).normalize()
+                }
+            } else {
+                crate::character::ground_hand_fingers(
+                    k,
+                    raw_base.rot[mid],
+                    raw_base.rot[2],
+                    fallback_dir,
+                )
+            }
+        };
+
         for (k, (root, mid, end)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
             let s = raw_joints[root] - drop_vec;
             let e = raw_joints[mid] - drop_vec;
@@ -600,66 +646,113 @@ impl ParkourWorld {
             let phys_pos = if k == 0 { telem.left_hand_pos } else { telem.right_hand_pos };
             let phys_clear = phys_pos[1] - floor;
             let vis_clear = w.y - floor;
+            let clear = vis_clear.min(phys_clear);
+            let approach_y = w.y.min(phys_pos[1]).max(floor + GROUND_PALM_H);
+            let other = self.ground_hands[1 - k];
+
+            let clamp_reach = |target: Vec3| -> Vec3 {
+                let to = target - s;
+                let max_r = (reach - 0.008).max(0.05);
+                if to.length() > max_r {
+                    s + to.normalize() * max_r
+                } else {
+                    target
+                }
+            };
 
             match &mut self.ground_hands[k] {
                 None => {
-                    let latch_near = if in_roll_plant {
-                        (vis_clear <= 0.16 || phys_clear <= 0.14) && (w - s).dot(roll_fwd) >= -0.05
-                    } else {
-                        vis_clear <= 0.14 || phys_clear <= 0.12
-                    };
-                    if can_latch && !self.ground_hand_released[k] && latch_near {
-                        let mut at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
-                        if in_cart_plant && self.cartwheel_from_bend {
-                            // Align bending-cartwheel hands straight front-and-back along the center
-                            // travel line: lead hand close in front on center, trailing hand ~1 foot
-                            // (~0.30 m) straight forward from it.
-                            let tdir = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or_zero();
-                            if tdir.length_squared() > 0.5 {
-                                let side = Vec3::new(-tdir.z, 0.0, tdir.x);
-                                let other = self.ground_hands[1 - k];
-                                let ref_xz = other
-                                    .map(|oh| Vec3::new(oh.at[0], 0.0, oh.at[2]))
-                                    .unwrap_or(Vec3::new(raw_joints[0].x, 0.0, raw_joints[0].z));
-                                let rel = Vec3::new(at.x, 0.0, at.z) - ref_xz;
-                                let mut along = rel.dot(tdir);
-                                if other.is_some() {
-                                    // Place trailing hand at least ~1 foot (0.30 m) straight forward of lead hand
-                                    along = along.max(0.30);
-                                }
-                                let lat = rel.dot(side).clamp(-0.03, 0.03);
-                                let centered = ref_xz + tdir * along + side * lat;
-                                at.x = centered.x;
-                                at.z = centered.z;
+                    if in_roll_plant {
+                        let latch_near = (vis_clear <= 0.16 || phys_clear <= 0.14)
+                            && (w - s).dot(roll_fwd) >= -0.05;
+                        if can_latch && !self.ground_hand_released[k] && latch_near {
+                            let at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
+                            if (at - s).length() <= reach + 0.05 {
+                                let fingers = compute_fingers(k, mid);
+                                self.ground_hands[k] = Some(crate::physics::GroundHand {
+                                    at: at.to_array(),
+                                    fingers: fingers.to_array(),
+                                    weight: 1.0,
+                                    planted: true,
+                                    lifting: false,
+                                });
                             }
                         }
-                        if (at - s).length() <= reach + 0.05 {
-                            let fingers = if in_roll_plant {
-                                // Parkour diamond/angled hand-plant: left fingers forward-left,
-                                // right fingers angled slightly left to guide onto the right shoulder.
-                                if k == 0 {
-                                    (roll_fwd * 0.94 - roll_right * 0.34).normalize()
-                                } else {
-                                    (roll_fwd * 0.86 - roll_right * 0.51).normalize()
-                                }
-                            } else {
-                                crate::character::ground_hand_fingers(
-                                    k,
-                                    raw_base.rot[mid],
-                                    raw_base.rot[2],
-                                    fallback_dir,
-                                )
-                            };
+                    } else {
+                        let start_approach = can_latch
+                            && !self.ground_hand_released[k]
+                            && (clear < 0.62 || (self.cartwheel_from_bend && telem.torso_up_dot < 0.65 && clear < 0.85));
+                        if start_approach {
+                            let land_xz = compute_land_xz(k, w, other);
+                            let target = clamp_reach(Vec3::new(land_xz.x, approach_y, land_xz.z));
+                            let fingers = compute_fingers(k, mid);
                             self.ground_hands[k] = Some(crate::physics::GroundHand {
-                                at: at.to_array(),
+                                at: target.to_array(),
                                 fingers: fingers.to_array(),
-                                weight: 1.0,
+                                weight: 0.0,
+                                planted: false,
                                 lifting: false,
                             });
                         }
                     }
                 }
-                Some(h) => {
+                Some(h) if !h.planted && !h.lifting => {
+                    // Pre-contact approach: smoothly guide the descending hand onto its center-line
+                    // landing spot and down along the physical palm height BEFORE touchdown!
+                    if !can_latch || self.ground_hand_released[k] || clear > 0.92 {
+                        h.lifting = true;
+                    } else {
+                        // Ramp weight smoothly to 1.0 as the hand descends so by touchdown it is
+                        // already aligned on its landing spot at floor height.
+                        let ramp_hi = if self.cartwheel_from_bend { 0.80 } else { 0.58 };
+                        let desired_w = smootherstep((ramp_hi - clear) / (ramp_hi - 0.16));
+                        let max_step = dt / 0.085;
+                        h.weight = (h.weight + (desired_w - h.weight).clamp(-max_step, max_step)).clamp(0.0, 1.0);
+
+                        // Keep the approaching hand slightly clear of the floor until its horizontal
+                        // centering finishes (`weight -> 1.0`) so it sets straight down with zero slide.
+                        let min_approach_y = floor + GROUND_PALM_H + (1.0 - smootherstep(h.weight)) * 0.085;
+                        let land_xz = compute_land_xz(k, w, other);
+                        let raw_target = Vec3::new(land_xz.x, approach_y.max(min_approach_y), land_xz.z);
+                        let target = clamp_reach(raw_target);
+                        let prev_at = Vec3::from_array(h.at);
+                        let next_at = if h.weight < 0.02 {
+                            target
+                        } else {
+                            // Track smoothly without single-frame teleports
+                            let delta = target - prev_at;
+                            let max_move = 8.0 * dt;
+                            if delta.length() > max_move {
+                                prev_at + delta.normalize() * max_move
+                            } else {
+                                prev_at.lerp(target, (dt * 26.0).min(1.0))
+                            }
+                        };
+                        h.at = next_at.to_array();
+                        let desired_f = compute_fingers(k, mid);
+                        let prev_f = Vec3::from_array(h.fingers);
+                        h.fingers = prev_f.lerp(desired_f, (dt * 18.0).min(1.0)).normalize_or(desired_f).to_array();
+
+                        let arrived_y = next_at.y - floor;
+                        if (vis_clear <= 0.13 || phys_clear <= 0.11) && arrived_y <= 0.16 && h.weight >= 0.85 {
+                            // Touchdown: lock stationary on the floor at the arrived landing spot!
+                            let floor_spot = Vec3::new(land_xz.x, floor + GROUND_PALM_H, land_xz.z);
+                            let lock_spot = if (next_at - floor_spot).length() <= 0.08 {
+                                floor_spot
+                            } else {
+                                Vec3::new(next_at.x, floor + GROUND_PALM_H, next_at.z)
+                            };
+                            if (lock_spot - s).length() <= reach + 0.05 {
+                                h.at = lock_spot.to_array();
+                                h.weight = 1.0;
+                                h.planted = true;
+                            }
+                        }
+                    }
+                }
+                Some(h) if !h.lifting => {
+                    // Planted & weight-bearing: keep `h.at` and `h.fingers` completely stationary!
+                    h.weight = (h.weight + dt / 0.06).min(1.0);
                     let at = Vec3::from_array(h.at);
                     let dist = (at - s).length();
                     let should_lift = if in_roll_plant {
@@ -678,21 +771,57 @@ impl ParkourWorld {
                         h.lifting = true;
                         self.ground_hand_released[k] = true;
                     }
-                    if h.lifting {
-                        h.weight -= dt / 0.045;
-                        if h.weight <= 0.0 {
-                            self.ground_hands[k] = None;
-                        }
+                }
+                Some(h) => {
+                    // Smooth lift-off release (~0.16 s = ~10 frames) so the arm peels cleanly off
+                    // the floor and blends back to the raw pose with zero 1-frame snap.
+                    let release_dur = if h.planted { 0.16 } else { 0.10 };
+                    h.weight -= dt / release_dur;
+                    if h.weight <= 0.0 {
+                        self.ground_hands[k] = None;
+                    }
+                }
+            }
+        }
+
+        // Smoothly rate-limit rendered wrist rotations across approach, plant, and release so a
+        // wrist blending between raw physics and flat-palm orientation never flips 180 deg in 1 frame.
+        let mut target_pose = self.bones_without_hands();
+        self.hands_on_wall(&mut target_pose);
+        self.apply_ground_hands_ik(&mut target_pose);
+        for (k, end) in [(0usize, 8usize), (1usize, 12usize)] {
+            let target_q = target_pose.rot[end];
+            let active = in_plant || self.ground_hands[k].is_some();
+            let planted = self.ground_hands[k].is_some_and(|h| h.planted && !h.lifting);
+            match self.ground_hand_rot[k] {
+                None => {
+                    if active {
+                        self.ground_hand_rot[k] = Some(target_q.to_array());
+                    }
+                }
+                Some(prev_arr) => {
+                    let prev_q = Quat::from_array(prev_arr).normalize();
+                    let gap = prev_q.angle_between(target_q);
+                    let max_rate = if planted { 42.0 } else { 32.0 };
+                    let step = max_rate * dt;
+                    let next_q = if gap > step {
+                        prev_q.slerp(target_q, step / gap).normalize()
                     } else {
-                        h.weight = 1.0;
+                        target_q
+                    };
+                    if !active && gap <= step + 0.02 {
+                        self.ground_hand_rot[k] = None;
+                    } else {
+                        self.ground_hand_rot[k] = Some(next_q.to_array());
                     }
                 }
             }
         }
     }
 
-    /// Applies 2-bone arm IK and flat downward palm orientation for each locked ground hand.
-    fn hands_on_ground(&self, pose: &mut BonePose) {
+    /// Applies 2-bone arm IK and flat downward palm orientation for each locked ground hand
+    /// (without the final rate-limited wrist override).
+    fn apply_ground_hands_ik(&self, pose: &mut BonePose) {
         if self.ground_hands.iter().all(Option::is_none) {
             return;
         }
@@ -700,21 +829,35 @@ impl ParkourWorld {
         for (k, (root, mid, end)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
             let Some(h) = self.ground_hands[k] else { continue };
             let u = smootherstep(h.weight);
+            if u <= 1e-4 {
+                continue;
+            }
             let mut there = *pose;
-            // Lift vertically off the anchored spot before blending laterally back to raw pose
-            // so the hand clears the floor cleanly with zero horizontal takeoff slide.
-            let peel_up = if h.lifting { (1.0 - u) * 0.34 } else { 0.0 };
-            let u_blend = if h.lifting { (u * 1.8).min(1.0) } else { u };
+            // Lift vertically off the anchored spot while easing smoothly back to the raw pose
+            // so the hand clears the floor cleanly with zero horizontal takeoff slide and zero snap.
+            let peel_up = if h.lifting && h.planted { (1.0 - u) * 0.28 } else { 0.0 };
             let at = Vec3::from_array(h.at) + Vec3::Y * peel_up;
             let fingers = Vec3::from_array(h.fingers);
-            // Anatomical elbow hint slightly behind the forearm's flexor side so arms never hyperextend backward
-            let hint = j[mid] + (pose.rot[mid] * Vec3::Z) * 0.08;
+            // Stable chest-frame posterior-lateral elbow hint so elbows never flip across the arm axis
+            let elbow_dir = (pose.rot[2] * Vec3::new(if k == 0 { -0.35 } else { 0.35 }, 0.0, 0.90))
+                .normalize_or(Vec3::Z);
+            let hint = (j[root] + at) * 0.5 + elbow_dir * 0.35;
             there.reach(root, mid, end, hint, at);
             let flat_hand = crate::character::palm_orientation(k, Vec3::NEG_Y, fingers);
-            there.rot[mid] = crate::character::pronate_forearm(there.rot[mid], flat_hand, 0.90);
+            there.rot[mid] = crate::character::pronate_forearm(there.rot[mid], flat_hand, 0.85);
             there.rot[end] = flat_hand;
             for b in [root, mid, end] {
-                pose.rot[b] = pose.rot[b].slerp(there.rot[b], u_blend).normalize();
+                pose.rot[b] = pose.rot[b].slerp(there.rot[b], u).normalize();
+            }
+        }
+    }
+
+    /// Applies 2-bone arm IK, flat downward palm orientation, and rate-limited wrist smoothing.
+    fn hands_on_ground(&self, pose: &mut BonePose) {
+        self.apply_ground_hands_ik(pose);
+        for (k, end) in [(0usize, 8usize), (1usize, 12usize)] {
+            if let Some(q) = self.ground_hand_rot[k] {
+                pose.rot[end] = Quat::from_array(q).normalize();
             }
         }
     }

@@ -903,6 +903,123 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
     }
 }
 
+/// Every cartwheel (standing/running, rolling/bending) and Cart-Full must transition smoothly
+/// through hand approach, floor plant, lift-off, and run-to-cartwheel entry without single-frame
+/// hand/leg teleports or forearm/wrist flips.
+#[test]
+fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
+    let run = || LimbInput { move_dir: [0.0, 1.0], ..Default::default() };
+    let cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 6] = [
+        (
+            "stand_bend_fwd",
+            140,
+            Box::new(|t| {
+                if t < 0.85 { LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "run_bend_fwd",
+            150,
+            Box::new(move |t| {
+                if t < 0.40 { run() }
+                else if t < 1.05 { LimbInput { move_dir: [0.0, 1.0], torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "stand_roll_right",
+            140,
+            Box::new(|t| {
+                if t < 0.80 { LimbInput { torso_roll: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "run_roll_left",
+            150,
+            Box::new(move |t| {
+                if t < 0.40 { run() }
+                else if t < 1.05 { LimbInput { move_dir: [0.0, 1.0], torso_roll: -1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "cartfull_bend_2key",
+            200,
+            Box::new(move |t| {
+                if t < 0.57 { run() }
+                else if t < 0.877 { LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else if t < 1.097 { LimbInput { kick_right: true, push_off: true, ..Default::default() } }
+                else if t < 1.517 { LimbInput { head_turn: -1.0, arm_tuck: true, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "demo_cartfull",
+            170,
+            Box::new(|t| DemoSequence::CartFull.sample_input(t)),
+        ),
+    ];
 
+    for (name, frames, input_fn) in cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut prev_j: Option<[Vec3; 21]> = None;
+        let mut prev_rot: Option<[bevy::math::Quat; 21]> = None;
+        let mut max_hand_jump = 0.0_f32;
+        let mut max_foot_jump = 0.0_f32;
+        let mut max_arm_rot = 0.0_f32;
+        let mut max_wrist_rot = 0.0_f32;
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let _ = w.step(DT, input_fn(t));
+            let pose = w.rendered_bones();
+            let j = pose.joints();
+            if let (Some(pj), Some(pr)) = (prev_j, prev_rot) {
+                for b in [8usize, 12usize] {
+                    max_hand_jump = max_hand_jump.max((j[b] - pj[b]).length());
+                    max_wrist_rot = max_wrist_rot.max(pr[b].angle_between(pose.rot[b]).to_degrees());
+                }
+                for b in [6usize, 7, 10, 11] {
+                    max_arm_rot = max_arm_rot.max(pr[b].angle_between(pose.rot[b]).to_degrees());
+                }
+                for b in [15usize, 16, 19, 20] {
+                    max_foot_jump = max_foot_jump.max((j[b] - pj[b]).length());
+                }
+            }
+            prev_j = Some(j);
+            prev_rot = Some(pose.rot);
+        }
+
+        println!(
+            "[continuity] {name}: hand_jump={:.1}cm, foot_jump={:.1}cm, arm_rot={:.1}deg, wrist_rot={:.1}deg",
+            max_hand_jump * 100.0,
+            max_foot_jump * 100.0,
+            max_arm_rot,
+            max_wrist_rot,
+        );
+        assert!(
+            max_hand_jump < 0.26,
+            "{name}: rendered hand teleported {:.1}cm in 1 frame (expected < 26cm)",
+            max_hand_jump * 100.0
+        );
+        assert!(
+            max_foot_jump < 0.42,
+            "{name}: rendered foot teleported {:.1}cm in 1 frame (expected < 42cm)",
+            max_foot_jump * 100.0
+        );
+        assert!(
+            max_arm_rot < 78.0,
+            "{name}: arm bone snapped {:.1}deg in 1 frame (expected < 78deg)",
+            max_arm_rot
+        );
+        assert!(
+            max_wrist_rot < 60.0,
+            "{name}: wrist bone flipped {:.1}deg in 1 frame (expected < 60deg)",
+            max_wrist_rot
+        );
+    }
+}
 
 

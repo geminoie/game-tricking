@@ -471,40 +471,49 @@ pub(crate) fn palm_orientation(side: usize, palm_normal: Vec3, fingers: Vec3) ->
 
 /// Twists a forearm bone about its own elbow-to-wrist axis so its thumb/pinky plane aligns
 /// smoothly with `q_hand` (natural human forearm pronation/supination without wrist twist).
+/// Uses a smooth periodic `sin` response faded near the axial pole so the forearm has zero
+/// +/-180 deg branch cut and can never flip discontinuously in a single frame.
 pub(crate) fn pronate_forearm(q_farm: Quat, q_hand: Quat, share: f32) -> Quat {
     if share <= 1e-4 {
         return q_farm;
     }
     let axis = (q_farm * Vec3::NEG_Y).normalize_or(Vec3::NEG_Y);
-    let z_cur = (q_farm * Vec3::Z).reject_from_normalized(axis);
-    let z_des = (q_hand * Vec3::Z).reject_from_normalized(axis);
-    if z_cur.length_squared() < 1e-4 || z_des.length_squared() < 1e-4 {
+    let z_cur_raw = (q_farm * Vec3::Z).reject_from_normalized(axis);
+    let z_des_raw = (q_hand * Vec3::Z).reject_from_normalized(axis);
+    let cur_len = z_cur_raw.length();
+    let des_len = z_des_raw.length();
+    if cur_len < 1e-3 || des_len < 1e-3 {
         return q_farm;
     }
-    let z_cur = z_cur.normalize();
-    let z_des = z_des.normalize();
-    let twist = z_cur
-        .cross(z_des)
-        .dot(axis)
-        .atan2(z_cur.dot(z_des))
-        .clamp(-1.85, 1.85);
+    let z_cur = z_cur_raw / cur_len;
+    let z_des = z_des_raw / des_len;
+    let sin_t = z_cur.cross(z_des).dot(axis).clamp(-1.0, 1.0);
+    // Smoothly fade near the axis pole (des_len -> 0); `1.25 * sin_t` gives up to ~72 deg of
+    // anatomical pronation with bounded derivative (<= 1.25) and zero discontinuity at +/-180 deg.
+    let pole_fade = crate::get_up::smootherstep((des_len - 0.20) / 0.40);
+    let twist = 1.25 * sin_t * pole_fade;
     (Quat::from_axis_angle(axis, twist * share.clamp(0.0, 1.0)) * q_farm).normalize()
 }
 
 /// Natural horizontal finger direction on the ground for a planting hand (`side`: 0 = left, 1 = right).
-pub(crate) fn ground_hand_fingers(side: usize, q_farm: Quat, q_torso: Quat, fallback_dir: Vec3) -> Vec3 {
-    let f = q_farm * Vec3::NEG_Z;
-    let mut horiz = Vec3::new(f.x, 0.0, f.z);
-    if horiz.length_squared() < 0.04 {
-        let tb = q_torso * Vec3::Z;
-        horiz = Vec3::new(tb.x, 0.0, tb.z);
-    }
-    let base = horiz.try_normalize().unwrap_or_else(|| {
-        Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or(Vec3::NEG_Z)
-    });
+/// Uses the chest's horizontal normal smoothly blended with the travel fallback so fingers never
+/// flip discontinuously across a vertical pole as the arm sweeps down into a cartwheel or handstand.
+pub(crate) fn ground_hand_fingers(side: usize, _q_farm: Quat, q_torso: Quat, fallback_dir: Vec3) -> Vec3 {
+    let fb = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or(Vec3::NEG_Z);
+    let cf = q_torso * Vec3::NEG_Z;
+    let chest_h = Vec3::new(cf.x, 0.0, cf.z);
+    let len = chest_h.length();
+    let w_chest = crate::get_up::smootherstep((len - 0.15) / 0.45);
+    let dir = if len > 1e-4 {
+        let ch = chest_h / len;
+        let blended = ch * w_chest + fb * (1.0 - w_chest);
+        blended.try_normalize().unwrap_or(ch)
+    } else {
+        fb
+    };
     // Subtle natural outward finger splay (~14 deg away from midline)
     let splay = if side == 0 { 0.24_f32 } else { -0.24_f32 };
-    (Quat::from_rotation_y(splay) * base).normalize()
+    (Quat::from_rotation_y(splay) * dir).normalize()
 }
 
 fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
@@ -708,26 +717,24 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
         && !telem.wall_contact
         && (hand_plant_pose
             || world.cartwheel_active
+            || world.ground_hands.iter().any(Option::is_some)
             || (world.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot < 0.0)
             || telem.in_speed_vault);
     if planting_ground {
         let fallback = Vec3::from_array(world.cartwheel_travel_dir);
-        for (side, pos, farm, hand) in [
-            (0usize, telem.left_hand_pos, &mut q_lfarm, &mut q_lhand_phys),
-            (1usize, telem.right_hand_pos, &mut q_rfarm, &mut q_rhand_phys),
+        for (side, pos, farm, hand, wrist_x) in [
+            (0usize, telem.left_hand_pos, &mut q_lfarm, &mut q_lhand_phys, l_wrist_x),
+            (1usize, telem.right_hand_pos, &mut q_rfarm, &mut q_rhand_phys, r_wrist_x),
         ] {
             let gy = world.sample_surface_y(pos[0], pos[1] + 0.35, pos[2], 2.0);
             let hy = pos[1] - gy;
-            let plant_w = if hand_plant_pose && hy <= 0.22 {
-                1.0
-            } else {
-                ((0.38 - hy) / 0.22).clamp(0.0, 1.0)
-            };
+            let plant_w = crate::get_up::smootherstep((0.88 - hy) / 0.68);
             if plant_w > 0.01 {
                 let fingers = ground_hand_fingers(side, *farm, q_torso, fallback);
                 let flat_hand = palm_orientation(side, Vec3::NEG_Y, fingers);
                 *farm = pronate_forearm(*farm, flat_hand, plant_w * 0.85);
-                *hand = hand.slerp(flat_hand, plant_w).normalize();
+                let base_hand = (*farm * Quat::from_rotation_x(wrist_x)).normalize();
+                *hand = base_hand.slerp(flat_hand, plant_w).normalize();
             }
         }
     }

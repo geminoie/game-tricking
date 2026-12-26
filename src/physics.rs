@@ -359,6 +359,7 @@ pub(crate) struct GroundHand {
     pub at: [f32; 3],
     pub fingers: [f32; 3],
     pub weight: f32,
+    pub planted: bool,
     pub lifting: bool,
 }
 
@@ -445,6 +446,9 @@ pub struct ParkourWorld {
     pub(crate) ground_hand_released: [bool; 2],
     /// Smooth rendered pelvis drop (m) while hands are planted so glTF arms reach the floor cleanly
     pub(crate) ground_hand_drop: f32,
+    /// Rate-limited rendered wrist orientations `[left, right]` during hand-plant approach/release
+    /// so wrists never flip across the 180-deg quaternion antipode in a single frame.
+    pub(crate) ground_hand_rot: [Option<[f32; 4]>; 2],
     /// Timer guiding legs smoothly down together onto both feet after the small hand push
     pub cartwheel_snapdown_timer: f32,
     /// Window after a cartwheel snap-down during which both feet on the ground can launch a Full Twist
@@ -686,6 +690,7 @@ impl ParkourWorld {
             ground_hands: [None; 2],
             ground_hand_released: [false; 2],
             ground_hand_drop: 0.0,
+            ground_hand_rot: [None; 2],
             cartwheel_snapdown_timer: 0.0,
             cartwheel_rebound_timer: 0.0,
             cartwheel_rebound_queued: false,

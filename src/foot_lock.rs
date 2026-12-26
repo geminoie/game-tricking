@@ -297,6 +297,9 @@ pub struct FootLockSolver {
     hips_floor: Option<[f32; 2]>,
     /// Gait cycle phase of the visible legs on the last update (0 = left foot landing).
     pub cycle_phase: f32,
+    /// Last active stride rate (cycles/s), held while the planner fades out so stopping run input
+    /// does not abruptly collapse `cycle_rate` and jump the swinging foot's target.
+    last_rate: f32,
     /// Horizontal speed on the last update (m/s).
     pub speed: f32,
     /// Hip-to-ankle length of the legs on the last update (m).
@@ -329,6 +332,7 @@ impl Default for FootLockSolver {
             base_y: None,
             hips_floor: None,
             cycle_phase: 0.0,
+            last_rate: 0.0,
             speed: 0.0,
             leg_len: 0.85,
             land_ahead: 0.0,
@@ -395,7 +399,17 @@ impl FootLockSolver {
 
         let v = [body.velocity[0], 0.0, body.velocity[2]];
         let speed = len(v);
-        let rate = body.cycle_rate.max(0.3);
+        if body.cycle_rate > 0.3 {
+            self.last_rate = body.cycle_rate;
+        } else if self.weight <= 0.0 {
+            self.last_rate = 0.0;
+        }
+        let rate = if body.cycle_rate > 0.05 {
+            body.cycle_rate
+        } else {
+            self.last_rate
+        }
+        .max(0.3);
         let (thigh_len, shin_len) = (legs[0].thigh_len, legs[0].shin_len);
         let leg_len = thigh_len + shin_len;
         self.cycle_phase = body.cycle_phase;
