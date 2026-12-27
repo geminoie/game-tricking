@@ -1897,12 +1897,12 @@ impl ParkourWorld {
             && pose_input.torso_pitch > 0.35
             && pose_input.arm_tuck
             && pose_input.head_turn.abs() <= 0.1
-            && pelvis_linvel.y < -0.5
+            && pelvis_linvel.y < -0.2
             && telem.torso_up_dot > 0.15
             && l_com_back <= 5.5
-            && roll_v_fwd >= 1.6
+            && roll_v_fwd >= 1.25
             && l_com_mag < 14.0
-            && telem.height_above_ground < 2.4;
+            && telem.height_above_ground < 8.0;
         let pose_ctx = PoseContext {
             gait_phase: self.gait_phase,
             run_blend: self.run_blend,
@@ -4561,7 +4561,15 @@ impl ParkourWorld {
         telem: &PhysicsTelemetry,
         allow_carryover: bool,
     ) -> bool {
-        if self.fall.phase != crate::falling::FallPhase::None || self.collisions.thrown {
+        let phase_ok = match self.fall.phase {
+            crate::falling::FallPhase::None => true,
+            crate::falling::FallPhase::Recovering => !self.trunk_on_floor() && !self.is_kneeling(),
+            crate::falling::FallPhase::Bracing => {
+                !self.fall.toppling && !self.collisions.tripped() && !self.floor_contact_except_shins()
+            }
+            _ => false,
+        };
+        if !phase_ok || self.collisions.thrown {
             return false;
         }
         let wants_hand_plant =
@@ -4587,7 +4595,7 @@ impl ParkourWorld {
         let (_, com_vel) = self.compute_com_state();
         let v_fwd = com_vel.x * heading_fwd.x + com_vel.z * heading_fwd.z;
         let v_lat = (com_vel.x * heading_right.x + com_vel.z * heading_right.z).abs();
-        if v_fwd < 1.6 || v_fwd < v_lat * 1.15 {
+        if v_fwd < 1.25 || v_fwd < v_lat * 1.15 {
             return false;
         }
 
@@ -4607,18 +4615,17 @@ impl ParkourWorld {
         let trunk_fwd_lean = trunk_up.dot(&heading_fwd);
         let torso_fwd_lean = torso_up.dot(&heading_fwd);
         let trunk_side_lean = trunk_up.dot(&heading_right).abs();
-        if trunk_fwd_lean < -0.10 || torso_fwd_lean < -0.08 || trunk_side_lean > 0.55 {
+        if trunk_fwd_lean < -0.18 || torso_fwd_lean < -0.12 || trunk_side_lean > 0.55 {
             return false;
         }
 
-        // 3. Angular momentum / pitch rate: never rotating backward (e.g. under-rotated backflip
-        //    or falling backward) or tumbling sideways!
-        //    pitch_flip_rate > 0 = pitching backward (+heading_right), < 0 = pitching forward.
-        if telem.pitch_flip_rate > 1.2 || telem.roll_flip_rate.abs() > 3.0 {
-            return false;
-        }
+        // 3. Whole-body conserved angular momentum: never rotating backward (e.g. under-rotated
+        //    backflip or falling backward) or tumbling sideways!
+        //    Use L_com (not instantaneous pelvis pitch_flip_rate) because bending forward and
+        //    tucking knees up in free fall naturally recoils the pelvis backward by Newton's 3rd Law
+        //    even when whole-body angular momentum is zero.
         let l_com = self.compute_angular_momentum_com();
-        if l_com.dot(&heading_right) > 5.5 {
+        if l_com.dot(&heading_right) > 5.5 || l_com.dot(&heading_fwd).abs() > 14.0 {
             return false;
         }
 
@@ -4626,10 +4633,13 @@ impl ParkourWorld {
     }
 
     fn start_safety_roll(&mut self, v_fwd: f32, _impact_speed: f32) {
+        if self.fall.phase != crate::falling::FallPhase::None {
+            self.end_fall();
+        }
         self.parkour_roll_timer = PARKOUR_ROLL_DURATION;
         self.parkour_roll_cooldown = 0.95;
         // Preserve actual forward travel speed (with slight floor-contact energy loss, never accelerating from standstill)
-        self.parkour_roll_speed = (v_fwd * 0.94).clamp(2.0, 5.1);
+        self.parkour_roll_speed = (v_fwd * 0.94).clamp(1.8, 5.1);
         self.move_clock.begin(Move::SafetyRoll);
         self.landing_crouch = 0.0;
         self.momentum.bend_fwd_energy = 0.0;

@@ -652,6 +652,16 @@ impl ParkourWorld {
                     self.begin_recovery();
                     return LimbInput::default();
                 }
+                if !thrown
+                    && !self.fall.toppling
+                    && !self.collisions.tripped()
+                    && !self.floor_contact_except_shins()
+                    && -com_vel.y <= 12.0
+                    && self.can_safety_roll(&input, telem, false)
+                {
+                    self.end_fall();
+                    return input;
+                }
                 if (if thrown { self.thrown_to_the_floor() } else { self.floor_contact_except_shins() })
                     || (self.fall.toppling && self.fall.time > TOPPLE_TIME)
                     // Caught on the hands over what it tripped on, it slumps.
@@ -667,6 +677,14 @@ impl ParkourWorld {
             }
             FallPhase::Recovering => {
                 self.fall.impact_speed = self.fall.impact_speed.max(-com_vel.y);
+                if !self.collisions.thrown
+                    && !self.trunk_on_floor()
+                    && !self.is_kneeling()
+                    && self.can_safety_roll(&input, telem, false)
+                {
+                    self.end_fall();
+                    return input;
+                }
                 // Hips against a rail or an edge don't end it while the trunk is upright.
                 if self.trunk_on_floor() && telem.torso_up_dot < 0.70 {
                     self.hit_the_ground();
@@ -841,7 +859,7 @@ impl ParkourWorld {
         input
     }
 
-    fn trunk_on_floor(&self) -> bool {
+    pub(crate) fn trunk_on_floor(&self) -> bool {
         [BodyPart::Pelvis, BodyPart::Torso, BodyPart::Head]
             .into_iter()
             .any(|p| self.part_on_floor(p))
@@ -857,7 +875,7 @@ impl ParkourWorld {
         })
     }
 
-    fn floor_contact_except_shins(&self) -> bool {
+    pub(crate) fn floor_contact_except_shins(&self) -> bool {
         BodyPart::ALL
             .into_iter()
             .filter(|p| !matches!(p, BodyPart::LeftShin | BodyPart::RightShin))

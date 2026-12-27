@@ -1127,4 +1127,87 @@ fn cartwheel_stacks_hips_over_hands_with_bent_arms_and_ground_gaze() {
     }
 }
 
+#[test]
+fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() {
+    let run_roll = |label: &str, mut w: ParkourWorld, steps: usize, f: &dyn Fn(f32, &PhysicsTelemetry) -> LimbInput| {
+        let mut rolled = false;
+        let mut peak_knee_deg = 0.0_f32;
+        for i in 0..steps {
+            let t = i as f32 * DT;
+            let pre = w.compute_telemetry();
+            let input = f(t, &pre);
+            let now = w.step(DT, input);
+            if now.just_rolled {
+                rolled = true;
+            }
+            if w.parkour_roll_timer > 0.0 {
+                let ja = w.measure_joint_angles();
+                peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
+            }
+        }
+        let end = w.compute_telemetry();
+        println!("[roll-trigger {label:<32}] rolled={rolled}, knee={peak_knee_deg:.1}deg, end_up={:.2}", end.torso_up_dot);
+        assert!(rolled, "{label}: must trigger Parkour Safety Roll");
+        assert!(peak_knee_deg >= 100.0, "{label}: must tuck knees tightly (got {peak_knee_deg:.1}deg)");
+        assert!(end.torso_up_dot >= 0.80, "{label}: must recover upright cleanly (end_up={:.2})", end.torso_up_dot);
+    };
+
+    // 1. Flat sprint + jump + hold I+Shift through whole air
+    run_roll("flat sprint whole-air I+Sh", ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]), 190, &|t, pre| {
+        if t < 0.60 { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+        else if t < 0.72 { LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() } }
+        else if !pre.feet_grounded { LimbInput { move_dir: [0.0, 1.0], torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+    });
+
+    // 2. Flat jog + jump + hold I+Shift on descent (pelvis Newton-3rd-law recoil must NOT block it)
+    run_roll("flat jog descent I+Sh", ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]), 210, &|t, pre| {
+        if t < 0.80 { LimbInput { move_dir: [0.0, 0.40], ..Default::default() } }
+        else if t < 0.92 { LimbInput { move_dir: [0.0, 0.40], push_off: true, ..Default::default() } }
+        else if !pre.feet_grounded && pre.pelvis_vel[1] < -0.5 { LimbInput { move_dir: [0.0, 0.40], torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 0.40], ..Default::default() } }
+    });
+
+    // 3. Flat walk + jump + hold I+Shift on descent
+    run_roll("flat walk descent I+Sh", ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]), 220, &|t, pre| {
+        if t < 0.80 { LimbInput { move_dir: [0.0, 0.25], ..Default::default() } }
+        else if t < 0.92 { LimbInput { move_dir: [0.0, 0.25], push_off: true, ..Default::default() } }
+        else if !pre.feet_grounded && pre.pelvis_vel[1] < -0.5 { LimbInput { move_dir: [0.0, 0.25], torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 0.25], ..Default::default() } }
+    });
+
+    // 4. High container drop (3.0 m, v=3.5 m/s) holding I+Shift from top of drop
+    let mut w4 = ParkourWorld::new_runway_at(vector![0.0, 3.0, 0.0]);
+    for &h in &w4.rig.bodies { w4.rigid_body_set[h].set_linvel(vector![0.0, 0.0, -3.5], true); }
+    run_roll("3m drop v=3.5 whole-fall I+Sh", w4, 150, &|_t, pre| {
+        if !pre.feet_grounded { LimbInput { torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+    });
+
+    // 5. High container drop (3.0 m, v=3.5 m/s) pressing I+Shift LATE after Bracing/Recovering starts
+    let mut w5 = ParkourWorld::new_runway_at(vector![0.0, 3.0, 0.0]);
+    for &h in &w5.rig.bodies { w5.rigid_body_set[h].set_linvel(vector![0.0, 0.0, -3.5], true); }
+    run_roll("3m drop v=3.5 late I+Sh", w5, 150, &|_t, pre| {
+        if !pre.feet_grounded && pre.pelvis_pos[1] < 1.8 { LimbInput { torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+    });
+
+    // 6. Walk-off drop (2.2 m, v=1.5 m/s) holding I+Shift
+    let mut w6 = ParkourWorld::new_runway_at(vector![0.0, 2.2, 0.0]);
+    for &h in &w6.rig.bodies { w6.rigid_body_set[h].set_linvel(vector![0.0, 0.0, -1.5], true); }
+    run_roll("2.2m walk-off v=1.5 I+Sh", w6, 150, &|_t, pre| {
+        if !pre.feet_grounded { LimbInput { torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 0.4], ..Default::default() } }
+    });
+
+    // 7. Flat sprint + jump releasing W while pressing late I+Shift
+    run_roll("flat sprint late no-W I+Sh", ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]), 190, &|t, pre| {
+        if t < 0.60 { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+        else if t < 0.72 { LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() } }
+        else if !pre.feet_grounded && pre.pelvis_vel[1] < -1.5 { LimbInput { torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput::default() }
+    });
+}
+
+
 
