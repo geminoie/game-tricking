@@ -673,6 +673,12 @@ impl ParkourWorld {
                             if side * lat < min_lat {
                                 at += right_xz * (side * min_lat - lat);
                             }
+                            // Plant hands under/just ahead of the shoulders (not stretched far forward)
+                            // so the arms visibly bend to cushion the drop into the upper back.
+                            let fwd_off = (at - sh_mid).dot(roll_fwd);
+                            if fwd_off > 0.14 {
+                                at -= roll_fwd * (fwd_off - 0.14);
+                            }
                             if (at - s).length() <= reach + 0.06 {
                                 let fingers = compute_fingers(k, mid);
                                 self.ground_hands[k] = Some(crate::physics::GroundHand {
@@ -762,7 +768,7 @@ impl ParkourWorld {
                     let at = Vec3::from_array(h.at);
                     let dist = (at - s).length();
                     let should_lift = if in_roll_plant {
-                        dist > reach + 0.03 || roll_u >= 0.36 || (at - s).dot(roll_fwd) < -0.22
+                        dist > reach - 0.04 || roll_u >= 0.33 || (at - s).dot(roll_fwd) < -0.14
                     } else if !in_plant {
                         true
                     } else {
@@ -847,7 +853,7 @@ impl ParkourWorld {
             // Stable chest-frame posterior-lateral elbow hint so elbows never flip across the arm
             // axis (and flare cleanly outside shoulder width during a Parkour Safety Roll).
             let elbow_local = if self.parkour_roll_timer > 0.0 {
-                Vec3::new(if k == 0 { -0.78 } else { 0.78 }, 0.0, 0.62)
+                Vec3::new(if k == 0 { -0.72 } else { 0.72 }, 0.0, 0.80)
             } else {
                 Vec3::new(if k == 0 { -0.35 } else { 0.35 }, 0.0, 0.90)
             };

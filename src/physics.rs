@@ -3296,9 +3296,9 @@ impl ParkourWorld {
                 let in_back_roll = on_back_side && parkour_roll_phase < 0.64;
 
                 let (roll_sup, tor_share) = if !in_back_roll && parkour_roll_phase < 0.34 {
-                    let base_h = 0.90 + 0.08 * torso_inv;
+                    let base_h = 0.78 + 0.06 * torso_inv;
                     let head_lift = if torso_up_w.y < -0.25 {
-                        (0.48 - head_clear).clamp(0.0, 0.24)
+                        (0.37 - head_clear).clamp(0.0, 0.22)
                     } else {
                         0.0
                     };

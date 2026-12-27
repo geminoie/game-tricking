@@ -727,7 +727,7 @@ pub fn compute_coordinated_pose(
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let sh_x = mix(mix(2.40, 2.66, mid_s), 2.76, exit_s);
         let splay = mix(mix(0.28, 0.32, mid_s), 0.22, exit_s);
-        let el_x = mix(mix(mix(0.45, 0.72, mid_s), 1.10, lower_s), 0.20, exit_s);
+        let el_x = mix(mix(mix(0.65, 1.05, mid_s), 1.38, lower_s), 0.20, exit_s);
         let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
         let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
 
