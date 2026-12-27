@@ -1209,5 +1209,46 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
     });
 }
 
+#[test]
+fn cart_full_completes_reliably_across_41_perturbed_starts() {
+    let mut passed = 0usize;
+    let total = 41usize;
+    for i in -20..=20 {
+        let nudge = i as f32 * 0.25;
+        let mut w = ParkourWorld::new_at(vector![0.0, 0.94, 0.0]);
+        let trunk = w.part_handle(BodyPart::Torso);
+        let v = *w.rigid_body_set[trunk].linvel() + vector![0.6, 0.2, 1.0] * (0.001 * nudge);
+        w.rigid_body_set[trunk].set_linvel(v, true);
+        let mut d = TrickDetector::new(55.0);
+        let mut punched = false;
+        let mut snap_started = false;
+        let mut inverted = false;
+        let mut peak_y = 0.0_f32;
+        for f in 0..180 {
+            let t = f as f32 * DT;
+            let inp = DemoSequence::CartFull.sample_input(t);
+            let now = w.step(DT, inp);
+            d.update(DT, DT, &now, &inp);
+            inverted |= w.cartwheel_inverted;
+            snap_started |= w.cartwheel_snapdown_timer > 0.0;
+            punched |= w.cartwheel_full_flight;
+            peak_y = peak_y.max(now.pelvis_pos[1]);
+        }
+        let named: Vec<_> = d.completed_history.iter().map(|c| c.trick.clone()).collect();
+        let ok = named.contains(&RecognizedTrick::CartFull);
+        if ok {
+            passed += 1;
+        } else {
+            let last = d.completed_history.last();
+            println!(
+                "[CartFull FAIL] nudge={nudge:+.2} inv={inverted} snap={snap_started} punch={punched} peak={peak_y:.2} named={named:?} last={:?}",
+                last.map(|c| (&c.trick, c.flip_deg as i32, c.twist_deg as i32))
+            );
+        }
+    }
+    println!("[CartFull 41 starts] {passed}/{total} passed");
+    assert_eq!(passed, total, "Cart-Full must be recognised in all 41 perturbed starts ({passed}/{total})");
+}
+
 
 

@@ -661,8 +661,14 @@ pub fn compute_coordinated_pose(
     // keeping elbows cleanly in front of / slightly outside the shoulders (never pinched inward)!
     if jlaunch > 0.01 {
         let launch_x = 2.06;
-        let (ly, lz) = outward_yz(launch_x, 0.24, -1.0);
-        let (ry, rz) = outward_yz(launch_x, 0.24, 1.0);
+        let real_launch = telem.feet_grounded || telem.pelvis_vel[1] > -0.5;
+        let (ly, lz, ry, rz) = if real_launch {
+            let (ly, lz) = outward_yz(launch_x, 0.24, -1.0);
+            let (ry, rz) = outward_yz(launch_x, 0.24, 1.0);
+            (ly, lz, ry, rz)
+        } else {
+            (0.0, -0.22, 0.0, 0.22)
+        };
         sub_l_sh_x = sub_l_sh_x * (1.0 - jlaunch) + launch_x * jlaunch;
         sub_r_sh_x = sub_r_sh_x * (1.0 - jlaunch) + launch_x * jlaunch;
         sub_l_sh_y = sub_l_sh_y * (1.0 - jlaunch) + ly * jlaunch;

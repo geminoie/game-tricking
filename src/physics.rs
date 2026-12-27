@@ -2016,7 +2016,7 @@ impl ParkourWorld {
         // During upward push / jump / arm-raise swings, derive shoulder (y, z) directly from the
         // current slewed elevation `rx` so elbows stay cleanly in front of / slightly outside the
         // shoulders at every frame of the swing (never pinching into the center mid-transition!).
-        let symmetric_arm_raise = (jump_launch > 0.05
+        let symmetric_arm_raise = ((jump_launch > 0.05 && self.push.phase != PushPhase::AirAttempt)
             || (airborne_neutral && pelvis_linvel.y > 0.4)
             || input.arm_raise > 0.1
             || self.cartwheel_punch_timer > 0.0)
@@ -2218,12 +2218,33 @@ impl ParkourWorld {
             // causing violent spiral jumping when holding ARMS UP. Use a critically-damped implicit
             // 3D quaternion-error velocity motor above 1.65 rad, and zero-lag implicit position motor
             // below 1.65 rad (always calling 5-arg set_motor so no stale stiffness/velocity persists!).
-            if euler[0] > 1.65 && (!input.arm_tuck || self.parkour_roll_timer > 0.0) {
+            let plain_air_attempt = self.push.phase == PushPhase::AirAttempt
+                && !in_cartwheel_motor
+                && self.cartwheel_punch_timer <= 0.0
+                && self.parkour_roll_timer <= 0.0
+                && input.arm_raise <= 0.1;
+            let overhead_vel_motor = euler[0] > 1.65
+                && !plain_air_attempt
+                && (!input.arm_tuck || self.parkour_roll_timer > 0.0);
+            if overhead_vel_motor {
                 let q_cur_rel = torso_rot_inv * (*bodies[uarm_h].rotation());
                 let q_des_rel = Rotation::from_euler_angles(euler[0], euler[1], euler[2]);
                 let q_err_local = q_des_rel * q_cur_rel.inverse();
                 let err_axis = q_err_local.scaled_axis();
-                let (sh_kp, sh_max_w, sh_factor) = (42.0_f32, 18.0_f32, 480.0_f32);
+                let (sh_kp, sh_max_w, sh_factor) = if in_cartwheel_motor
+                    || self.cartwheel_punch_timer > 0.0
+                    || self.parkour_roll_timer > 0.0
+                    || input.arm_raise > 0.1
+                {
+                    (42.0_f32, 18.0_f32, 480.0_f32)
+                } else {
+                    let s = ((euler[0] - 1.65) / 0.60).clamp(0.0, 1.0);
+                    (
+                        20.0 + 18.0 * s,
+                        11.0 + 6.0 * s,
+                        130.0 + 220.0 * s,
+                    )
+                };
                 let raw_w = err_axis * sh_kp;
                 let w_norm = raw_w.norm();
                 let w_target = if w_norm > sh_max_w {
