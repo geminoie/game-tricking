@@ -634,10 +634,22 @@ impl ParkourWorld {
                 Foot::Planted(p) if (p - self.hip(i)).norm() > LEG_LET_GO => Foot::Loose,
                 // Only a sole that really is on the floor carries anything.
                 // It holds its spot, unless it has really slipped.
-                Foot::Planted(p) => match self.near_floor(i, 0.09) {
-                    None => Foot::Loose,
-                    Some(now) if flat(now - p).norm() > 0.10 => Foot::Planted(now),
-                    _ => Foot::Planted(p),
+                // During hard downward impact absorption, tolerate a brief elastic shin rebound
+                // so a supporting leg isn't dropped to half-force mid-squat.
+                Foot::Planted(p) => {
+                    let bounce_gap = if self.fall.impact_speed > HARD_LANDING
+                        && m.vel.y < -1.5
+                        && self.recovery.steps == 0
+                    {
+                        0.14
+                    } else {
+                        0.09
+                    };
+                    match self.near_floor(i, bounce_gap) {
+                        None => Foot::Loose,
+                        Some(now) if flat(now - p).norm() > 0.10 => Foot::Planted(now),
+                        _ => Foot::Planted(p),
+                    }
                 },
                 Foot::Swinging(a, b, t, d) => {
                     let t = t + dt / d;
@@ -832,8 +844,22 @@ impl ParkourWorld {
             let target = (STAND_HEIGHT - low + self.move_hip_height())
                 .clamp(0.45, 1.05)
                 .min(0.09 + (LEG_REACH.powi(2) - far * far).max(0.09).sqrt() - if stepping { STEP_CROUCH } else { 0.0 });
+            let squat_share = 0.55 + 0.45 * ((height - 0.42) / 0.25).clamp(0.0, 1.0);
+            // Eccentric braking during a hard upright drop (e.g. tricking off an elevated container):
+            // legs keep their full absorbing capacity into the deep squat instead of throttling to 55%
+            // mid-impact while still descending rapidly.
+            let eccentric_brake = if self.fall.impact_speed > HARD_LANDING
+                && m.vel.y < -1.2
+                && m.up.y > 0.78
+                && self.recovery.steps == 0
+                && !self.collisions.thrown
+            {
+                ((-m.vel.y - 1.2) / 1.5).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let strength = if planted == 2 { LEGS_FORCE } else { LEG_FORCE }
-                * (0.55 + 0.45 * ((height - 0.42) / 0.25).clamp(0.0, 1.0));
+                * (squat_share + (1.0 - squat_share) * eccentric_brake);
             // Right after a trip the legs have little to push with.
             let strength = strength * self.collisions.tense();
             let rise = (target - height).clamp(-0.1, 0.35);
@@ -1019,7 +1045,7 @@ impl ParkourWorld {
     /// can stop it. True when that is due and there is something to save.
     pub(crate) fn should_prepare_landing(&self) -> bool {
         let time = self.time_to_touchdown();
-        if time > 0.45 || self.lands_running() {
+        if time > 0.45 || self.lands_running() || (self.cartwheel_full_flight && time > 0.10) {
             return false;
         }
         let m = self.balance_motion();

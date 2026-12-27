@@ -846,6 +846,65 @@ fn test_goal2_and_3_mobile_single_thumb_cork_and_container_drop_trick() {
     assert!(end_t.ground_y < 0.1 && end_t.torso_up_dot > 0.75, "Must land upright on warehouse floor");
 }
 
+#[test]
+fn test_container_drop_corkscrew_survives_start_perturbations() {
+    let dt = 1.0 / 60.0;
+    let mut passed = 0usize;
+    let total = 21usize;
+    for i in -10..=10 {
+        let nudge = i as f32 * 0.5;
+        let mut drop_cork = ParkourWorld::new_at(vector![6.8, 1.50 + 0.94, -3.5]);
+        let trunk = drop_cork.part_handle(game_tricking::physics::BodyPart::Torso);
+        let v = *drop_cork.rigid_body_set[trunk].linvel() + vector![0.6, 0.2, 1.0] * (0.001 * nudge);
+        drop_cork.rigid_body_set[trunk].set_linvel(v, true);
+        let mut det = TrickDetector::new(80.0);
+        let mut touchdown_up = 1.0_f32;
+        let mut was_air = false;
+        let mut landed_once = false;
+        for f in 0..240 {
+            let t = f as f32 * dt;
+            let inp = if t < 0.42 {
+                keys_to_input(&["A"])
+            } else if t < 0.493 {
+                keys_to_input(&["A", "2", "U"])
+            } else if t < 0.593 {
+                keys_to_input(&["Space"])
+            } else if t < 1.163 {
+                keys_to_input(&["Q", "Shift"])
+            } else {
+                LimbInput::default()
+            };
+            let telem = drop_cork.step(dt, inp);
+            det.update(dt, dt, &telem, &inp);
+            if t > 0.7 && !telem.feet_grounded {
+                was_air = true;
+            }
+            if was_air && !landed_once && (telem.feet_grounded || telem.fall_phase.is_down()) {
+                landed_once = true;
+                touchdown_up = telem.torso_up_dot;
+            }
+        }
+        let end_t = drop_cork.compute_telemetry();
+        let tricks: Vec<_> = det.completed_history.iter().map(|c| c.trick.clone()).collect();
+        let ok = tricks.contains(&RecognizedTrick::Corkscrew)
+            && end_t.ground_y < 0.1
+            && end_t.torso_up_dot > 0.75;
+        if ok {
+            passed += 1;
+        } else {
+            println!(
+                "[Drop-Cork FAIL] nudge={nudge:+.1}mm/s td_up={touchdown_up:.2} end_y={:.2} end_up={:.2} fall={:?} tricks={:?}",
+                end_t.pelvis_pos[1], end_t.torso_up_dot, end_t.fall_phase, tricks
+            );
+        }
+    }
+    println!("[Container-Drop Cork perturbations] {passed}/{total} passed");
+    assert_eq!(
+        passed, total,
+        "Container-drop Corkscrew must land reliably across small start perturbations ({passed}/{total})"
+    );
+}
+
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
