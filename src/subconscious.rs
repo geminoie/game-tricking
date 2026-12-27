@@ -396,9 +396,9 @@ pub fn compute_coordinated_pose(
     // "lean way more when sprinting"): about 6 degrees more at a slow jog, 7 at a jog, 10 at a
     // run and 14 at a sprint, split between pelvis tilt and spine.
     let run_lean = run_lean_extra(telem.speed_horiz) * ctx.settled.clamp(0.0, 1.0) * (1.0 - crouch) * (1.0 - gtuck);
-    let roll_spine_unfold = ((proll_u - 0.72) / 0.26).clamp(0.0, 1.0);
+    let roll_spine_unfold = ((proll_u - 0.70) / 0.28).clamp(0.0, 1.0);
     let roll_spine_unfold_s = roll_spine_unfold * roll_spine_unfold * (3.0 - 2.0 * roll_spine_unfold);
-    let roll_spine_x = -1.02 + 0.86 * roll_spine_unfold_s;
+    let roll_spine_x = -1.25 + 1.10 * roll_spine_unfold_s;
     let base_spine_x = gait_lean_x - 0.075 * jog_lean - 0.45 * run_lean
         - 0.24 * crouch
         - 0.22 * gtuck
@@ -526,8 +526,8 @@ pub fn compute_coordinated_pose(
     // -------------------------------------------------------------------------
     let tgaze = tland.max(ctx.trick_spot.clamp(0.0, 1.0));
     let sub_neck_x = if proll > 0.08 {
-        // Tuck chin deeply toward chest through entry & middle, then lift smoothly to look straight forward at exit!
-        let look_fwd = ((proll_u - 0.70) / 0.24).clamp(0.0, 1.0);
+        // Tuck chin firmly onto chest through entry & back-roll, then lift smoothly to look straight forward at exit!
+        let look_fwd = ((proll_u - 0.68) / 0.24).clamp(0.0, 1.0);
         let look_s = look_fwd * look_fwd * (3.0 - 2.0 * look_fwd);
         clamp_limit(-0.66 * (1.0 - look_s) * proll, limits.neck_x)
     } else if deep_bend_tuck {
@@ -713,13 +713,15 @@ pub fn compute_coordinated_pose(
     if proll > 0.02 {
         let mid_t = (proll_u / 0.16).clamp(0.0, 1.0);
         let mid_s = mid_t * mid_t * (3.0 - 2.0 * mid_t);
-        let exit_t = ((proll_u - 0.66) / 0.22).clamp(0.0, 1.0);
+        let lower_t = ((proll_u - 0.18) / 0.22).clamp(0.0, 1.0);
+        let lower_s = lower_t * lower_t * (3.0 - 2.0 * lower_t);
+        let exit_t = ((proll_u - 0.56) / 0.26).clamp(0.0, 1.0);
         let exit_s = exit_t * exit_t * (3.0 - 2.0 * exit_t);
 
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let sh_x = mix(mix(2.45, 2.68, mid_s), 2.76, exit_s);
-        let splay = mix(mix(0.16, 0.16, mid_s), 0.10, exit_s);
-        let el_x = mix(mix(0.45, 0.62, mid_s), 0.20, exit_s);
+        let sh_x = mix(mix(2.40, 2.66, mid_s), 2.76, exit_s);
+        let splay = mix(mix(0.20, 0.22, mid_s), 0.12, exit_s);
+        let el_x = mix(mix(mix(0.45, 0.72, mid_s), 1.10, lower_s), 0.20, exit_s);
         let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
         let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
 
@@ -1002,18 +1004,18 @@ pub fn compute_coordinated_pose(
         sub_r_knee_x = sub_r_knee_x * (1.0 - jlaunch) - 0.10 * jlaunch;
     }
 
-    // Parkour Forward Safety Roll: symmetric tight tucked ball from entry through the inverted
-    // middle (never straight legs!), unfolding cleanly onto both feet for the roll-up!
+    // Parkour Forward Safety Roll: deep tight tucked ball (hips +116 deg, knees -136 deg,
+    // outward hip_y clearance for zero chest-thigh clip!), unfolding cleanly onto both feet!
     let mut roll_l_hip_y = 0.0_f32;
     let mut roll_r_hip_y = 0.0_f32;
     if proll > 0.02 {
-        let unfold = ((proll_u - 0.68) / 0.28).clamp(0.0, 1.0);
+        let unfold = ((proll_u - 0.66) / 0.30).clamp(0.0, 1.0);
         let u_s = unfold * unfold * (3.0 - 2.0 * unfold);
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let hx = mix(1.48, 0.62, u_s);
-        let kx = mix(-2.24, -0.82, u_s);
-        let hz = mix(0.14, 0.06, u_s);
-        let spread_y = mix(0.15, 0.0, u_s);
+        let hx = mix(2.06, 0.58, u_s);
+        let kx = mix(-2.38, -0.74, u_s);
+        let hz = mix(0.0, 0.06, u_s);
+        let spread_y = mix(0.36, 0.0, u_s);
 
         sub_l_hip_x = sub_l_hip_x * (1.0 - proll) + hx * proll;
         sub_r_hip_x = sub_r_hip_x * (1.0 - proll) + hx * proll;

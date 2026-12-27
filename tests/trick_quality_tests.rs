@@ -844,6 +844,11 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
         let mut min_hand_y = f32::MAX;
         let mut min_palm_y = 1.0_f32;
         let mut min_vis_head_y = f32::MAX;
+        let mut min_roll_torso_y = f32::MAX;
+        let mut min_roll_pelvis_y = f32::MAX;
+        let mut peak_spine_bend_deg = 0.0_f32;
+        let mut peak_hip_deg = 0.0_f32;
+        let mut peak_neck_bend_deg = 0.0_f32;
         let mut peak_knee_deg = 0.0_f32;
         let mut worst_clear = f32::MAX;
 
@@ -887,6 +892,15 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 roll_end_z = telem.pelvis_pos[2];
                 let ja = world.measure_joint_angles();
                 peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
+                peak_hip_deg = peak_hip_deg.max(ja.l_hip[0].max(ja.r_hip[0]).to_degrees());
+                if (0.15..=0.65).contains(&u) {
+                    peak_spine_bend_deg = peak_spine_bend_deg.max((-ja.spine[0]).to_degrees());
+                    peak_neck_bend_deg = peak_neck_bend_deg.max((-ja.neck[0]).to_degrees());
+                    let tor_h = world.part_handle(BodyPart::Torso);
+                    let tor_y = world.rigid_body_set[tor_h].position().translation.vector.y;
+                    min_roll_torso_y = min_roll_torso_y.min(tor_y);
+                    min_roll_pelvis_y = min_roll_pelvis_y.min(telem.pelvis_pos[1]);
+                }
                 if u < 0.88 {
                     max_spine_yaw_deg = max_spine_yaw_deg.max(ja.spine[1].abs().to_degrees());
                     max_spine_side_deg = max_spine_side_deg.max(ja.spine[2].abs().to_degrees());
@@ -922,12 +936,20 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
         let end = world.compute_telemetry();
         let tricks: Vec<_> = detector.completed_history.iter().map(|c| c.trick.clone()).collect();
         println!(
-            "[safety-roll] rolled={rolled}, tricks={tricks:?}, knee={peak_knee_deg:.1}deg, hand_y={min_hand_y:.3}m, palm_y={min_palm_y:+.2}, head_y={min_vis_head_y:.3}m, clear={worst_clear:+.3}m, spine_y={max_spine_yaw_deg:.1}deg, spine_z={max_spine_side_deg:.1}deg, neck_y={max_neck_yaw_deg:.1}deg, mid_sh={mid_max_sh_deg:.0}deg, mid_el={mid_max_el_deg:.0}deg, end_sh={end_max_sh_deg:.0}deg, end_tyaw={end_max_torso_yaw_deg:.1}deg, travel={roll_travel_m:.2}m, end_up={:.2}",
+            "[safety-roll] rolled={rolled}, tricks={tricks:?}, sp_x={peak_spine_bend_deg:.1}deg, hip_x={peak_hip_deg:.1}deg, neck_x={peak_neck_bend_deg:.1}deg, knee={peak_knee_deg:.1}deg, back_y=({min_roll_torso_y:.2}m,{min_roll_pelvis_y:.2}m), hand_y={min_hand_y:.3}m, palm_y={min_palm_y:+.2}, head_y={min_vis_head_y:.3}m, clear={worst_clear:+.3}m, spine_y={max_spine_yaw_deg:.1}deg, spine_z={max_spine_side_deg:.1}deg, neck_y={max_neck_yaw_deg:.1}deg, mid_sh={mid_max_sh_deg:.0}deg, mid_el={mid_max_el_deg:.0}deg, end_sh={end_max_sh_deg:.0}deg, end_tyaw={end_max_torso_yaw_deg:.1}deg, travel={roll_travel_m:.2}m, end_up={:.2}",
             end.torso_up_dot
         );
         assert!(rolled && tricks.contains(&RecognizedTrick::ParkourRoll), "Bend+Tuck forward landing must execute ParkourRoll");
         assert!(game_tricking::physics::PARKOUR_ROLL_DURATION >= 0.75, "Roll duration must be natural and unhurried (>= 0.75 s)");
         assert!(roll_travel_m >= 2.6, "Safety roll must travel smoothly forward across ground without rolling in place (travel={roll_travel_m:.2}m)");
+        assert!(
+            min_roll_torso_y <= 0.34 && min_roll_pelvis_y <= 0.36,
+            "After hands touch, the rounded back must actually touch and roll on the floor instead of hopping like a handspring (tor_y={min_roll_torso_y:.2}m, pel_y={min_roll_pelvis_y:.2}m)"
+        );
+        assert!(
+            peak_spine_bend_deg >= 58.0 && peak_hip_deg >= 105.0 && peak_neck_bend_deg >= 32.0,
+            "Torso, hips, and neck must curl deeply forward in the roll (spine={peak_spine_bend_deg:.1}deg, hip={peak_hip_deg:.1}deg, neck={peak_neck_bend_deg:.1}deg)"
+        );
         assert!(max_spine_yaw_deg <= 10.0 && max_spine_side_deg <= 10.0, "Spine must stay straight centered (yaw={max_spine_yaw_deg:.1}deg, side={max_spine_side_deg:.1}deg)");
         assert!(max_neck_yaw_deg <= 10.0 && end_max_torso_yaw_deg <= 12.0, "Head & torso must look straight forward, never twisted left (neck_y={max_neck_yaw_deg:.1}deg, end_tyaw={end_max_torso_yaw_deg:.1}deg)");
         assert!(mid_max_sh_deg >= 130.0 && mid_max_el_deg >= 30.0, "Mid-roll arms must be raised overhead and somewhat bent (sh={mid_max_sh_deg:.0}deg, el={mid_max_el_deg:.0}deg)");

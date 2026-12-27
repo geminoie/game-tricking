@@ -651,25 +651,36 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     // Split Pelvis->Torso bend/twist smoothly: 45% Spine, 55% Chest + living breath & stride counter-wave!
     let torso_rel = (q_pelvis.inverse() * q_torso).normalize();
     let q_spine_phys = (q_pelvis * Quat::IDENTITY.slerp(torso_rel, 0.45)).normalize();
+    let roll_tuck_w = if world.parkour_roll_timer > 0.0 && telem.fall_phase == FallPhase::None {
+        let u = world.parkour_roll_progress();
+        let entry = crate::get_up::smootherstep(u / 0.12);
+        let exit = 1.0 - crate::get_up::smootherstep((u - 0.68) / 0.24);
+        entry * exit
+    } else {
+        0.0
+    };
     let chest_extra = Quat::from_euler(
         EulerRot::XYZ,
-        0.025 * breath - 0.04 * sprint_f,
-        -gp.sin() * (0.06 * walk_f + 0.07 * sprint_f),
-        gp.sin() * 0.03 * walk_f,
+        0.025 * breath - 0.04 * sprint_f - 0.28 * roll_tuck_w,
+        (-gp.sin() * (0.06 * walk_f + 0.07 * sprint_f)) * (1.0 - roll_tuck_w),
+        (gp.sin() * 0.03 * walk_f) * (1.0 - roll_tuck_w),
     );
     let q_chest_phys = (q_torso * chest_extra).normalize();
 
     // Split Torso->Head smoothly: 40% cervical Neck curvature, 60% Head!
     // During an inverted cartwheel, add gentle upper-cervical look-down so the eyes clearly watch
-    // the floor between the hands (matching real tricking handstand spotting).
+    // the floor between the hands; during a safety roll, tuck chin deeply onto the chest.
     let cart_look_w = if world.cartwheel_active && telem.fall_phase == FallPhase::None {
         crate::get_up::smootherstep((0.30 - telem.torso_up_dot) / 0.95)
     } else {
         0.0
     };
     let head_rel = (q_torso.inverse() * q_head).normalize();
-    let look_extra = Quat::from_rotation_x(0.42 * cart_look_w);
-    let q_neck_phys = (q_chest_phys * Quat::IDENTITY.slerp(head_rel, 0.40) * Quat::from_rotation_x(0.18 * cart_look_w)).normalize();
+    let look_extra = Quat::from_rotation_x(0.42 * cart_look_w - 0.62 * roll_tuck_w);
+    let q_neck_phys = (q_chest_phys
+        * Quat::IDENTITY.slerp(head_rel, 0.40)
+        * Quat::from_rotation_x(0.18 * cart_look_w - 0.34 * roll_tuck_w))
+    .normalize();
     let q_head_phys = (q_head * look_extra).normalize();
 
     // -------------------------------------------------------------------------
