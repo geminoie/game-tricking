@@ -683,7 +683,7 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let q_spine_phys = (q_pelvis * Quat::IDENTITY.slerp(torso_rel, 0.45)).normalize();
     let (roll_tuck_w, roll_straight_w) =
         if world.safety_roll.is_active() && telem.fall_phase == FallPhase::None {
-            let u = world.parkour_roll_progress();
+            let u = world.safety_roll.progress();
             let entry = crate::get_up::smootherstep(u / 0.12);
             let tuck_exit = 1.0 - crate::get_up::smootherstep((u - 0.68) / 0.24);
             let yaw_exit = 1.0 - crate::get_up::smootherstep((u - 0.88) / 0.12);

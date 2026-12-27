@@ -131,6 +131,15 @@ pub struct LimbInput {
     pub get_up: bool,
 }
 
+impl LimbInput {
+    /// True when the player is reaching arms down toward the floor while bending forward or
+    /// rolling sideways (cartwheel / hand-plant entry intent).
+    #[inline]
+    pub fn wants_hand_plant(&self) -> bool {
+        self.arm_raise < -0.25 && (self.torso_pitch > 0.35 || self.torso_roll.abs() > 0.35)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodyPart {
     Pelvis,
@@ -371,6 +380,12 @@ pub(crate) struct GroundHand {
 ///
 /// Derived directly from the active subsystem state machines so callers can inspect the
 /// current mode without duplicating multi-field timer negation chains.
+///
+/// Note: `WallKickPhase::Approach` is an airborne readiness cue rather than a committed
+/// wall-kick sequence, so `ActionMode::WallKick` is only reported once the foot actually
+/// plants or extends (`WallKickState::in_sequence()`). Similarly, an unqueued post-cartwheel
+/// `CartwheelPhase::ReboundWindow` allows normal grounded running and therefore does not
+/// shadow `Grounded`/`Airborne`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMode {
     Fall(crate::falling::FallPhase),
@@ -383,14 +398,18 @@ pub enum ActionMode {
     Grounded,
 }
 
-/// Visual-only rendering adapter state carried alongside the physics world.
+/// Foot-planner, turn-banking, sole-hold, and rendered ground-hand adapter state carried
+/// alongside the physics world.
 ///
-/// None of these fields alter rigid-body simulation forces; they drive visual foot planting,
-/// curve banking, sole hold, and ground-contact hand locking in `character.rs` and `get_up.rs`.
+/// Primarily drives visual foot planting, curve banking, sole flatness, and palm ground-IK
+/// in `character.rs` and `get_up.rs`. Note that `foot_lock*` and `visible_bank` are also
+/// read by `steps.rs`, `walls.rs`, `collisions.rs`, `move_edits.rs`, `posture_authority`,
+/// and `compute_telemetry` (step floor height) so locomotion transitions stay synchronized
+/// with the visible stride.
 #[derive(Debug, Clone, Copy)]
 pub struct VisualState {
     /// How far the visible body leans into the current turn as one line from the planted foot
-    /// to the head (rad, positive = leaning left): `atan(v * turn_rate / g)`. Drawing only.
+    /// to the head (rad, positive = leaning left): `atan(v * turn_rate / g)`.
     pub visible_bank: f32,
     /// How far the facing is turned to the left of the direction of travel (rad), smoothed.
     pub travel_lead: f32,
@@ -405,7 +424,7 @@ pub struct VisualState {
     /// Seconds the visual foot planner keeps running after the body last counted as settled running.
     pub foot_lock_grace: f32,
     /// Floor under the last planned step, from the hips (m).
-    pub(crate) foot_lock_floor: f32,
+    foot_lock_floor: f32,
     /// Height of the floor in the last step (m).
     pub(crate) foot_lock_ground: f32,
     /// Rendered ground-hand locks `[left, right]` keeping planted palms flat and stationary until takeoff.
@@ -483,7 +502,7 @@ pub struct ParkourWorld {
     pub wall_kick: WallKickState,
     /// Parkour Forward Safety Roll controller (`crate::safety_roll`).
     pub safety_roll: SafetyRollState,
-    /// Visual-only rendering adapter state (foot locking, turn banking, ground-hand locks).
+    /// Foot-planner, turn-banking, sole-hold, and rendered ground-hand adapter state.
     pub visual: VisualState,
     /// Tracks whether the character recently tucked while airborne for conservation of momentum
     pub prev_tucked: bool,
@@ -593,7 +612,7 @@ impl Default for LocomotionTuning {
 pub const RAGDOLL_LEG_LENGTH: f32 = 0.87;
 
 impl ParkourWorld {
-    /// Returns the single authoritative movement mode currently active.
+    /// Returns the single highest-precedence movement mode currently governing the character.
     pub fn action_mode(&self, telem: &PhysicsTelemetry) -> ActionMode {
         if self.fall.phase != crate::falling::FallPhase::None {
             ActionMode::Fall(self.fall.phase)
@@ -601,7 +620,9 @@ impl ParkourWorld {
             ActionMode::Vault(self.vault.phase)
         } else if self.safety_roll.is_active() {
             ActionMode::SafetyRoll
-        } else if self.cartwheel.phase() != CartwheelPhase::Idle {
+        } else if self.cartwheel.is_supported()
+            || (self.cartwheel.rebound_timer > 0.0 && self.cartwheel.rebound_queued)
+        {
             ActionMode::Cartwheel(self.cartwheel.phase())
         } else if self.wall_kick.in_sequence() {
             ActionMode::WallKick(self.wall_kick.phase())
@@ -612,14 +633,6 @@ impl ParkourWorld {
         } else {
             ActionMode::Grounded
         }
-    }
-
-    /// True while any assisted/special ground or wall move (safety roll, wall-kick, or velocity
-    /// takeoff drive) is actively executing.
-    pub fn in_assisted_move(&self) -> bool {
-        self.safety_roll.is_active()
-            || self.wall_kick.in_sequence()
-            || self.takeoff_drive.remaining > 0.0
     }
 
     pub fn new() -> Self {
@@ -1353,9 +1366,7 @@ impl ParkourWorld {
             self.enforce_anatomical_joint_limits();
             // (On the hand in a vault, in a safety roll or a cartwheel entry the body is held up by something.)
             let cartwheel_entry = !self.push.launched
-                && ((pre.height_above_ground < 1.15
-                    && input.arm_raise < -0.25
-                    && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35))
+                && ((pre.height_above_ground < 1.15 && input.wants_hand_plant())
                     || self.cartwheel.is_supported());
             let airborne = self.takeoff_drive.remaining <= 0.0
                 && self.fall.phase != crate::falling::FallPhase::GettingUp
@@ -1393,8 +1404,7 @@ impl ParkourWorld {
         self.update_vault(dt, &input, telem);
         let hand_vault =
             telem.obstacle_vault_ready && input.arm_raise < -0.2 || self.vault.is_active();
-        let hand_plant =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let hand_plant = input.wants_hand_plant();
         let wall_kick = telem.wall_contact && !telem.feet_grounded && !telem.low_obstacle_ahead;
         let push_allowed = !hand_vault
             && !hand_plant
@@ -1425,8 +1435,7 @@ impl ParkourWorld {
         let torso_iso = *self.rigid_body_set[torso_h].position();
 
         // Landing shock absorption & Physics-Aware Parkour Safety Roll triggers
-        let wants_hand_plant =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let wants_hand_plant = input.wants_hand_plant();
         let roll_heading_fwd = vector![-self.facing_yaw.sin(), 0.0, -self.facing_yaw.cos()];
         let (_, roll_com_vel) = self.compute_com_state();
         let roll_v_fwd = roll_com_vel.x * roll_heading_fwd.x + roll_com_vel.z * roll_heading_fwd.z;
@@ -1722,14 +1731,13 @@ impl ParkourWorld {
             parkour_roll_prep,
         );
 
-        let wants_bend_down = wants_hand_plant;
         let continue_cartwheel = self.cartwheel.is_continuing(telem);
 
         // 2. Grounded balance, height support & hip-driven locomotion
         if (telem.feet_grounded
             || (bouncing
                 && pelvis_iso.translation.vector.y - telem.ground_y < pose.target_pelvis_height))
-            && !wants_bend_down
+            && !wants_hand_plant
             && !continue_cartwheel
             && self.cartwheel.punch_timer <= 0.0
             && self.takeoff_drive.remaining <= 0.0
@@ -1754,7 +1762,7 @@ impl ParkourWorld {
             heading_fwd,
             heading_right,
             move_mag,
-            wants_bend_down,
+            wants_hand_plant,
             continue_cartwheel,
         );
 
@@ -2171,8 +2179,7 @@ impl ParkourWorld {
 
         let in_cartwheel_motor = !self.safety_roll.is_active()
             && self.speed_vault_timer <= 0.0
-            && ((input.arm_raise < -0.25
-                && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35))
+            && (input.wants_hand_plant()
                 || (telem.hands_grounded && telem.torso_up_dot < 0.45 && !input.arm_tuck));
 
         let tight_ball_tuck = input.arm_tuck
@@ -3798,20 +3805,40 @@ mod tests {
         let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
         let grounded = w.compute_telemetry();
         assert_eq!(w.action_mode(&grounded), ActionMode::Grounded);
-        assert!(!w.in_assisted_move());
+
+        let mut airborne = grounded;
+        airborne.feet_grounded = false;
+        airborne.hands_grounded = false;
+        assert_eq!(w.action_mode(&airborne), ActionMode::Airborne);
+
+        // Unqueued post-cartwheel rebound window allows normal grounded running.
+        w.cartwheel.rebound_timer = 0.25;
+        assert_eq!(w.action_mode(&grounded), ActionMode::Grounded);
+        w.cartwheel.rebound_queued = true;
+        assert_eq!(
+            w.action_mode(&grounded),
+            ActionMode::Cartwheel(CartwheelPhase::ReboundWindow)
+        );
+        w.cartwheel.rebound_timer = 0.0;
+        w.cartwheel.rebound_queued = false;
 
         w.push.phase = PushPhase::Gather;
         assert_eq!(w.action_mode(&grounded), ActionMode::PushOff(PushPhase::Gather));
 
         w.wall_kick.plant_timer = 0.05;
         assert_eq!(w.action_mode(&grounded), ActionMode::WallKick(WallKickPhase::Planting));
-        assert!(w.in_assisted_move());
 
         w.cartwheel.active = true;
         assert_eq!(w.action_mode(&grounded), ActionMode::Cartwheel(CartwheelPhase::Entry));
 
         w.safety_roll.timer = 0.4;
         assert_eq!(w.action_mode(&grounded), ActionMode::SafetyRoll);
+
+        w.vault.phase = crate::vault::VaultPhase::OnHand;
+        assert_eq!(
+            w.action_mode(&grounded),
+            ActionMode::Vault(crate::vault::VaultPhase::OnHand)
+        );
 
         w.fall.phase = FallPhase::Bracing;
         assert_eq!(w.action_mode(&grounded), ActionMode::Fall(FallPhase::Bracing));

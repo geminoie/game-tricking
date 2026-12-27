@@ -18,9 +18,9 @@ pub struct SafetyRollState {
     /// Active Parkour Safety Shoulder Roll timer (seconds remaining).
     pub timer: f32,
     /// Cooldown preventing involuntary back-to-back safety rolls from brief post-roll stride hops.
-    pub cooldown: f32,
+    pub(crate) cooldown: f32,
     /// Forward horizontal speed (m/s) carried into the active Parkour Safety Roll from real momentum.
-    pub speed: f32,
+    pub(crate) speed: f32,
 }
 
 impl SafetyRollState {
@@ -55,23 +55,18 @@ impl SafetyRollState {
     }
 
     /// Advances the active timer and post-roll cooldown by `dt`.
-    pub fn tick(&mut self, dt: f32) {
+    pub(crate) fn tick(&mut self, dt: f32) {
         self.timer = (self.timer - dt).max(0.0);
         self.cooldown = (self.cooldown - dt).max(0.0);
     }
 
     /// Aborts an active roll (e.g. when a fall takes over).
-    pub fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         self.timer = 0.0;
     }
 }
 
 impl ParkourWorld {
-    /// Normalized progress `[0.0, 1.0]` through an active Parkour Safety Roll (`0.0` when inactive).
-    pub(crate) fn parkour_roll_progress(&self) -> f32 {
-        self.safety_roll.progress()
-    }
-
     /// Evaluates touchdown landing shock absorption and triggers a Parkour Safety Roll when
     /// Bend + Tuck are held into a physically eligible forward landing or dive-roll entry.
     pub(crate) fn update_landing_and_roll_triggers(
@@ -153,8 +148,7 @@ impl ParkourWorld {
         if !phase_ok || self.collisions.thrown {
             return false;
         }
-        let wants_hand_plant =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let wants_hand_plant = input.wants_hand_plant();
         let wants_bend =
             input.torso_pitch > 0.35 || (allow_carryover && self.momentum.bend_fwd_energy > 0.35);
         let wants_tuck = input.arm_tuck || (allow_carryover && self.momentum.tuck_energy > 0.35);
@@ -459,5 +453,12 @@ mod tests {
 
         sr.tick(0.30);
         assert!(!sr.just_exited());
+
+        sr.timer = 0.40;
+        sr.cooldown = 0.60;
+        sr.cancel();
+        assert!(!sr.is_active());
+        assert_eq!(sr.progress(), 0.0);
+        assert!(sr.just_exited());
     }
 }

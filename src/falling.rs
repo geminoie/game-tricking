@@ -730,16 +730,14 @@ impl ParkourWorld {
 
     /// Moves that put hands or back on the floor on purpose, so they never count as a fall.
     fn in_controlled_ground_move(&self, input: &LimbInput, telem: &PhysicsTelemetry) -> bool {
-        let planting_hands = input.arm_raise < -0.25
-            && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35)
-            && self.fall.air_time < 0.25;
+        let planting_hands = input.wants_hand_plant() && self.fall.air_time < 0.25;
         // Hands that just pushed the body off the floor have thrown it into its trick.
         let off_the_hands =
             self.cartwheel.recent_hand_plant_timer > 0.0 && self.compute_com_state().1.y > -1.5;
         planting_hands
             || off_the_hands
             || (self.cartwheel.active && !self.trunk_on_floor())
-            || self.cartwheel.in_takeoff_or_rebound(false)
+            || self.cartwheel.in_takeoff_or_rebound(self.takeoff_drive.remaining > 0.0)
             || self.wall_kick.in_sequence()
             || self.safety_roll.is_active()
             || self.speed_vault_timer > 0.0

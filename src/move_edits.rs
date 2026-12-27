@@ -408,8 +408,7 @@ impl ParkourWorld {
     pub(crate) fn update_move_clock(&mut self, dt: f32, input: &LimbInput, telem: &PhysicsTelemetry) {
         let phase = self.push.phase;
         let steering = input.move_dir[0].hypot(input.move_dir[1]);
-        let bending_down =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let bending_down = input.wants_hand_plant();
         let grounded = telem.feet_grounded;
         let mut c = self.move_clock;
         let entered = |p: PushPhase| phase == p && c.pushing != p;

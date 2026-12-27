@@ -25,19 +25,19 @@ pub enum WallKickPhase {
 /// Complete state of the airborne wall-kick controller.
 #[derive(Debug, Clone, Copy)]
 pub struct WallKickState {
-    pub cooldown: f32,
+    pub(crate) cooldown: f32,
     /// Brief foot-plant contact phase against a vertical wall before leg push-off.
     pub plant_timer: f32,
     /// Explosive leg-extension & knee-drive phase pushing off the wall into a wall-kick flip.
     pub extend_timer: f32,
     /// Saved outward wall normal `[nx, 0, nz]` for the active wall-kick sequence.
-    pub normal: [f32; 3],
+    pub(crate) normal: [f32; 3],
     /// Saved wall-tangent velocity for the active wall-kick sequence.
-    pub vel_tangent: [f32; 3],
+    pub(crate) vel_tangent: [f32; 3],
     /// Saved `[torso_pitch, torso_roll, head_turn]` at wall-kick trigger.
-    pub input: [f32; 3],
+    pub(crate) input: [f32; 3],
     /// Smooth airborne wall-approach foot-plant readiness `[0..1]`.
-    pub foot_prep: f32,
+    pub(crate) foot_prep: f32,
 }
 
 impl Default for WallKickState {
@@ -55,12 +55,12 @@ impl Default for WallKickState {
 }
 
 impl WallKickState {
-    /// Current phase of the wall-kick controller.
+    /// Current phase of the wall-kick controller (matches `pose_phase` precedence).
     pub fn phase(&self) -> WallKickPhase {
-        if self.plant_timer > 0.0 {
-            WallKickPhase::Planting
-        } else if self.extend_timer > 0.0 {
+        if self.extend_timer > 0.0 {
             WallKickPhase::Extending
+        } else if self.plant_timer > 0.0 {
+            WallKickPhase::Planting
         } else if self.foot_prep > 0.02 {
             WallKickPhase::Approach
         } else {
@@ -92,7 +92,7 @@ impl WallKickState {
     }
 
     /// Advances the cooldown timer once per physics substep.
-    pub fn tick_cooldown(&mut self, dt: f32) {
+    pub(crate) fn tick_cooldown(&mut self, dt: f32) {
         self.cooldown = (self.cooldown - dt).max(0.0);
     }
 }
@@ -353,8 +353,11 @@ mod tests {
         assert_eq!(wk.pose_phase(), 1.0);
         assert!(wk.in_sequence());
 
-        wk.plant_timer = 0.0;
         wk.extend_timer = 0.065;
+        assert_eq!(wk.phase(), WallKickPhase::Extending);
+        assert!((wk.pose_phase() + 1.0).abs() < 1e-5);
+
+        wk.plant_timer = 0.0;
         assert_eq!(wk.phase(), WallKickPhase::Extending);
         assert!((wk.pose_phase() + 1.0).abs() < 1e-5);
     }

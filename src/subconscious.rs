@@ -416,7 +416,6 @@ impl PoseFactors {
         let jlaunch = ctx.jump_launch.clamp(0.0, 1.0);
         let brake = ctx.braking.clamp(0.0, 1.0);
         let brace = ctx.wall_brace.clamp(0.0, 1.0);
-        let _accel = ctx.accel_drive.clamp(0.0, 1.0);
         let svault = ctx.speed_vault.clamp(0.0, 1.0);
         let proll = ctx.parkour_roll.clamp(0.0, 1.0);
         let proll_u = ctx.parkour_roll_phase.clamp(0.0, 1.0);
@@ -424,8 +423,7 @@ impl PoseFactors {
         let tland = ctx.trick_landing.clamp(0.0, 1.0);
         let cart_ph = ctx.cartwheel_phase;
         let cart_snap = if cart_ph < -0.02 { (-cart_ph).clamp(0.0, 1.0) } else { 0.0 };
-        let wants_bend_down =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let wants_bend_down = input.wants_hand_plant();
         let in_cartwheel_plant = proll < 0.15
             && svault < 0.15
             && cart_snap < 0.05

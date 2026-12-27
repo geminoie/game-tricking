@@ -38,29 +38,29 @@ pub struct CartwheelState {
     /// True once the second hand has been put down during a forward-bend cartwheel, unlocking sideways torso rotation.
     pub bend_turn_ready: bool,
     /// Locked horizontal travel direction of the current cartwheel (follows roll/bend or run direction).
-    pub travel_dir: [f32; 3],
+    pub(crate) travel_dir: [f32; 3],
     /// Target chest-facing yaw (sideways or diagonal to travel) for the current cartwheel.
-    pub chest_yaw: f32,
+    pub(crate) chest_yaw: f32,
     /// Wheeling side (+1 = left hand first, -1 = right hand first).
-    pub roll_sign: f32,
+    pub(crate) roll_sign: f32,
     /// World-space physics palm contact anchors `[left, right]` held until each hand lifts off.
-    pub hand_anchor: [Option<[f32; 3]>; 2],
+    pub(crate) hand_anchor: [Option<[f32; 3]>; 2],
     /// Timer guiding legs smoothly down together onto both feet after the small hand push.
     pub snapdown_timer: f32,
     /// Window after a cartwheel snap-down during which both feet on the ground can launch a Full Twist.
-    pub rebound_timer: f32,
+    pub(crate) rebound_timer: f32,
     /// Queued two-foot Full Twist launch (when push_off was pressed on hands or during snap-down).
-    pub rebound_queued: bool,
+    pub(crate) rebound_queued: bool,
     /// Brief two-foot punch/block timer on the floor immediately before the explosive Full Twist takeoff.
-    pub punch_timer: f32,
+    pub(crate) punch_timer: f32,
     /// Queued head-turn twist direction for the two-foot Cart-Full launch.
-    pub queued_twist: f32,
+    pub(crate) queued_twist: f32,
     /// True while airborne from a two-foot Cart-Full punch launch (syncs landed yaw cleanly).
     pub full_flight: bool,
     /// Brief coyote grace timer (~0.22s) after hands touch ground so hand-plant snaps connect crisply.
-    pub recent_hand_plant_timer: f32,
+    pub(crate) recent_hand_plant_timer: f32,
     /// Cooldown between consecutive hand-plant push-offs.
-    pub hand_push_cooldown: f32,
+    pub(crate) hand_push_cooldown: f32,
 }
 
 impl Default for CartwheelState {
@@ -88,6 +88,16 @@ impl Default for CartwheelState {
 }
 
 impl CartwheelState {
+    /// Locked horizontal travel direction of the current cartwheel.
+    pub fn travel_dir(&self) -> [f32; 3] {
+        self.travel_dir
+    }
+
+    /// Target chest-facing yaw (sideways to travel) for the current cartwheel.
+    pub fn chest_yaw(&self) -> f32 {
+        self.chest_yaw
+    }
+
     /// Current phase of the cartwheel / Cart-Full state machine.
     pub fn phase(&self) -> CartwheelPhase {
         if self.punch_timer > 0.0 {
@@ -138,13 +148,13 @@ impl CartwheelState {
     }
 
     /// Advances per-substep cooldowns (called at the top of each physics substep).
-    pub fn tick_cooldowns(&mut self, dt: f32) {
+    pub(crate) fn tick_cooldowns(&mut self, dt: f32) {
         self.hand_push_cooldown = (self.hand_push_cooldown - dt).max(0.0);
         self.recent_hand_plant_timer = (self.recent_hand_plant_timer - dt).max(0.0);
     }
 
     /// Advances snap-down and rebound timers and clears entry state once upright without hand-plant input.
-    pub fn tick_timers(&mut self, dt: f32, wants_hand_plant: bool, telem: &PhysicsTelemetry) {
+    pub(crate) fn tick_timers(&mut self, dt: f32, wants_hand_plant: bool, telem: &PhysicsTelemetry) {
         self.snapdown_timer = (self.snapdown_timer - dt).max(0.0);
         self.rebound_timer = (self.rebound_timer - dt).max(0.0);
         if self.rebound_timer <= 0.0 && self.punch_timer <= 0.0 {
@@ -156,7 +166,7 @@ impl CartwheelState {
     }
 
     /// Clears entry-phase state and physics palm anchors.
-    pub fn clear_entry(&mut self) {
+    pub(crate) fn clear_entry(&mut self) {
         self.active = false;
         self.from_bend = false;
         self.from_stand = false;
@@ -1149,6 +1159,23 @@ mod tests {
         assert_eq!(cw.phase(), CartwheelPhase::Punch);
         assert!(cw.in_rebound_window());
         assert!(cw.is_supported());
+
+        cw.active = false;
+        cw.snapdown_timer = 0.0;
+        cw.punch_timer = 0.0;
+        cw.rebound_timer = 0.25;
+        assert_eq!(cw.phase(), CartwheelPhase::ReboundWindow);
+        assert!(cw.in_rebound_window());
+        assert!(!cw.in_takeoff_or_rebound(false));
+        cw.rebound_queued = true;
+        assert!(cw.in_takeoff_or_rebound(false));
+
+        cw.rebound_timer = 0.0;
+        cw.rebound_queued = false;
+        cw.full_flight = true;
+        assert!(!cw.in_takeoff_or_rebound(false));
+        assert!(cw.in_takeoff_or_rebound(true));
+        assert_eq!(cw.pose_phase(false, true, 0.0), -1.0);
     }
 
     #[test]

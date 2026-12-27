@@ -515,9 +515,8 @@ impl ParkourWorld {
         const GROUND_PALM_H: f32 = 0.036;
         const MAX_DROP: f32 = 0.115;
         let telem = self.compute_telemetry();
-        let wants_plant =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
-        let roll_u = self.parkour_roll_progress();
+        let wants_plant = input.wants_hand_plant();
+        let roll_u = self.safety_roll.progress();
         let in_roll_plant = self.fall.phase == FallPhase::None
             && !self.vault.is_active()
             && self.safety_roll.is_active()

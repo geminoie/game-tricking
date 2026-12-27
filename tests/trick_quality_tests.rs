@@ -902,7 +902,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 roll_start_z = Some(telem.pelvis_pos[2]);
             }
             if world.safety_roll.is_active() {
-                let u = 1.0 - world.safety_roll.timer / game_tricking::physics::PARKOUR_ROLL_DURATION;
+                let u = world.safety_roll.progress();
                 roll_end_z = telem.pelvis_pos[2];
                 let ja = world.measure_joint_angles();
                 peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
@@ -1558,7 +1558,7 @@ fn cartwheel_push_off_plants_both_feet_on_ground_before_jumping() {
             let telem = w.step(DT, input_fn(t));
             let lf = telem.left_foot_pos[1] - telem.ground_y;
             let rf = telem.right_foot_pos[1] - telem.ground_y;
-            if w.cartwheel.punch_timer > 0.0 && !saw_punch {
+            if w.cartwheel.phase() == game_tricking::cartwheel::CartwheelPhase::Punch && !saw_punch {
                 saw_punch = true;
                 punch_start_max_foot_y = lf.max(rf);
             }
@@ -1723,8 +1723,8 @@ fn cartwheel_fingers_face_opposite_bend_head_clears_ground_and_bend_delays_turn(
             let telem = w.step(DT, input_fn(t));
             let pose = w.rendered_bones();
             let j = pose.joints();
-            let travel = Vec3::from_array(w.cartwheel.travel_dir).normalize_or(Vec3::NEG_Z);
-            let side_dir = Vec3::new(-w.cartwheel.chest_yaw.sin(), 0.0, -w.cartwheel.chest_yaw.cos());
+            let travel = Vec3::from_array(w.cartwheel.travel_dir()).normalize_or(Vec3::NEG_Z);
+            let side_dir = Vec3::new(-w.cartwheel.chest_yaw().sin(), 0.0, -w.cartwheel.chest_yaw().cos());
             if w.cartwheel.active && w.cartwheel.from_bend {
                 if !w.cartwheel.bend_turn_ready {
                     saw_pre_turn_frames += 1;
