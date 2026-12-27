@@ -673,11 +673,11 @@ impl ParkourWorld {
                             if side * lat < min_lat {
                                 at += right_xz * (side * min_lat - lat);
                             }
-                            // Plant hands right under the shoulders (not stretched far forward)
+                            // Plant hands directly under the shoulders (not stretched far forward)
                             // so straight reaching arms bend visibly as soon as weight loads them!
                             let fwd_off = (at - sh_mid).dot(roll_fwd);
-                            if fwd_off > 0.10 {
-                                at -= roll_fwd * (fwd_off - 0.10);
+                            if fwd_off > 0.04 {
+                                at -= roll_fwd * (fwd_off - 0.04);
                             }
                             if (at - s).length() <= reach + 0.06 {
                                 let fingers = compute_fingers(k, mid);
