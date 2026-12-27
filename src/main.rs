@@ -1393,7 +1393,7 @@ fn capture_demo_driver_system(
                 _ => rapier3d::prelude::Vector::new(0.0, 0.94, 5.0),
             };
             sim.world = ParkourWorld::new_at(start);
-            sim.world.foot_lock_enabled = !cap.no_foot_lock;
+            sim.world.visual.foot_lock_enabled = !cap.no_foot_lock;
             sim.detector = TrickDetector::new(55.0);
             sim.active_demo = None;
             cap.sim_elapsed = 0.0;
@@ -1457,7 +1457,7 @@ fn capture_demo_driver_system(
         let mag = CLIPS.iter().rev().find(|c| cap.stage >= c.0).map_or(0.25, |c| c.1);
         if CLIPS.iter().any(|c| c.0 == cap.stage) {
             sim.world = ParkourWorld::new_at(rapier3d::prelude::Vector::new(0.0, 0.94, 5.5));
-            sim.world.foot_lock_enabled = !cap.no_foot_lock;
+            sim.world.visual.foot_lock_enabled = !cap.no_foot_lock;
             sim.detector = TrickDetector::new(55.0);
             sim.active_demo = None;
             cap.sim_elapsed = 0.0;
@@ -1640,7 +1640,7 @@ fn capture_demo_driver_system(
                         ..Default::default()
                     }
                 } else if (!already_rolled && !pre.feet_grounded && pre.pelvis_vel[1] < -0.5)
-                    || sim.world.parkour_roll_timer > 0.0
+                    || sim.world.safety_roll.is_active()
                 {
                     LimbInput {
                         move_dir: [0.0, 1.0],

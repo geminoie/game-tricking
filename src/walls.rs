@@ -125,7 +125,7 @@ impl ParkourWorld {
     /// What the legs do with the player's stick near a wall. Runs once per substep.
     pub(crate) fn mind_walls(&mut self, dt: f32, stick: [f32; 2], input: &LimbInput, telem: &PhysicsTelemetry) -> [f32; 2] {
         let size = stick[0].hypot(stick[1]);
-        let on_feet = telem.feet_grounded || self.foot_lock_grace > 0.0;
+        let on_feet = telem.feet_grounded || self.visual.foot_lock_grace > 0.0;
         let mine = self.fall.phase == FallPhase::None
             && self.collisions.physical <= 0.0
             && !input.push_off

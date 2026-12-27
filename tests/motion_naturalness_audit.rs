@@ -284,7 +284,7 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
                 ..Default::default()
             }
         } else if (!rolled && !pre.feet_grounded && pre.pelvis_vel[1] < -0.5)
-            || (rolled && world.parkour_roll_timer > 0.0)
+            || (rolled && world.safety_roll.is_active())
         {
             LimbInput {
                 move_dir: [0.0, 1.0],
@@ -306,7 +306,7 @@ fn natural_03_parkour_safety_roll_full_speed_compact_360_clean_exit() {
             rolled = true;
             roll_count += 1;
         }
-        if world.parkour_roll_timer > 0.0 {
+        if world.safety_roll.is_active() {
             roll_frames += 1;
             min_time_scale = min_time_scale.min(detector.time_scale);
             min_roll_up = min_roll_up.min(telem.torso_up_dot);

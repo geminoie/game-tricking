@@ -28,7 +28,7 @@ fn lean_in_curve(input: f32, omega: f32) -> (f32, f32) {
         hips += (-hl.y).atan2(hl.dot(inward)).to_degrees();
         nh += 1.0;
         for (k, (h, a)) in [(13usize, 15usize), (17, 19)].into_iter().enumerate() {
-            let planted = w.foot_lock.solves[k].map_or(false, |s| s.planted);
+            let planted = w.visual.foot_lock.solves[k].map_or(false, |s| s.planted);
             if planted && (j[h] - j[a]).dot(f).abs() < 0.06 {
                 leg += into(j[h] - j[a]);
                 nl += 1.0;

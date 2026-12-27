@@ -498,7 +498,7 @@ impl ParkourWorld {
     }
 
     pub(crate) fn begin_recovery(&mut self) {
-        if self.cartwheel_full_flight {
+        if self.cartwheel.full_flight {
             let pelvis_rot = self.rigid_body_set[self.part_handle(BodyPart::Pelvis)]
                 .position()
                 .rotation;
@@ -985,7 +985,7 @@ impl ParkourWorld {
 
         // Keep facing_yaw synced to the pelvis's actual heading through the final airborne twist
         // of a Cart-Full until the feet plant, so left/right foot placement never crosses the hips.
-        if self.cartwheel_full_flight {
+        if self.cartwheel.full_flight {
             let p_rot = self.rigid_body_set[pelvis_h].position().rotation;
             let lf = p_rot * (-Vector::z());
             let lf_xz = vector![lf.x, 0.0, lf.z];
@@ -993,7 +993,7 @@ impl ParkourWorld {
                 self.facing_yaw = (-lf_xz.x).atan2(-lf_xz.z);
             }
             if self.recovery.landed {
-                self.cartwheel_full_flight = false;
+                self.cartwheel.full_flight = false;
             }
         }
 
@@ -1106,7 +1106,7 @@ impl ParkourWorld {
     /// can stop it. True when that is due and there is something to save.
     pub(crate) fn should_prepare_landing(&self) -> bool {
         let time = self.time_to_touchdown();
-        if time > 0.45 || self.lands_running() || (self.cartwheel_full_flight && time > 0.10) {
+        if time > 0.45 || self.lands_running() || (self.cartwheel.full_flight && time > 0.10) {
             return false;
         }
         let m = self.balance_motion();

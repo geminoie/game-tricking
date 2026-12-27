@@ -13,7 +13,10 @@ game-tricking/
 ├── src/
 │   ├── lib.rs                 # Library crate exports (shared by binary, examples, and 20 test suites)
 │   ├── main.rs                # Bevy App wiring, input mapping, head-orbit camera, capture modes
-│   ├── physics.rs             # Rapier 3D 11-body/10-joint ragdoll, motors, conservation laws, contacts
+│   ├── physics.rs             # Rapier 3D 11-body/10-joint ragdoll, motors, conservation laws, ActionMode, VisualState
+│   ├── cartwheel.rs           # Cartwheel & Cart-Full controller: lunge, hand-plant anchors, snap-down, rebound punch
+│   ├── safety_roll.rs         # Physics-gated Parkour Forward Safety Roll controller & momentum flow
+│   ├── wall_kick.rs           # Airborne wall-kick foot readiness, wall foot-plant contact, and push-off
 │   ├── subconscious.rs        # Procedural animation, dominance blending, anatomical ROM limits
 │   ├── posture.rs             # Subconscious posture authority blending rendered bones & stiffening motors
 │   ├── push_off.rs            # Ground-reaction jump & trick takeoff phases (Gather -> Extend -> Flight)
@@ -40,6 +43,7 @@ game-tricking/
 │   ├── walls.rs               # Standing at a wall with the hands on it, or turning along it
 │   ├── obstacle_cases.rs      # Named, repeatable runs into every obstacle, for tests, report and film
 │   ├── inversion_camera.rs    # INV CAM: when the camera turns upside down with the body, and which way round
+│   ├── keyboard_controls.rs   # Keyboard bindings & input state mapping into LimbInput
 │   ├── touch_controls.rs      # Virtual thumbstick, multi-touch limb pads, quick bar, camera-relative math
 │   └── demo_scripts.rs        # Deterministic raw-LimbInput sequences (RunOnly, Corkscrew, CartFull, PushCases)
 ├── assets/

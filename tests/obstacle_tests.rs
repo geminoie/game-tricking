@@ -248,7 +248,7 @@ fn a_walk_or_a_jog_lifts_the_feet_over_low_things() {
                 let t = w.step(DT, input);
                 past += (t.pelvis_vel[0] * c.dir[0] + t.pelvis_vel[2] * c.dir[1]) * DT;
                 assert!(t.fall_phase == FallPhase::None, "{name}, stick {stick}, start {i}: {:?}", t.fall_phase);
-                stands_on_it |= w.foot_lock.solves.iter().flatten().any(|s| s.planted && s.contact[1] > 0.10);
+                stands_on_it |= w.visual.foot_lock.solves.iter().flatten().any(|s| s.planted && s.contact[1] > 0.10);
                 depth = depth.max(w.visible_depth_in_obstacles());
             }
             assert!(w.collisions.hit.is_none(), "{name}, stick {stick}, start {i}: no leg catches on it");

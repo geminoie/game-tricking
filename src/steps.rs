@@ -68,12 +68,12 @@ impl ParkourWorld {
 
     /// The visible feet walk over the step, wherever the simulated ones are.
     pub(crate) fn stands_on_a_step(&self) -> bool {
-        self.is_stepping() && self.foot_lock_grace > 0.0
+        self.is_stepping() && self.visual.foot_lock_grace > 0.0
     }
 
     /// What is at `at` is low enough to step onto.
     pub(crate) fn is_a_step(&self, at: Vector<Real>) -> bool {
-        let floor = self.foot_lock_ground;
+        let floor = self.visual.foot_lock_ground;
         self.sample_surface_y(at.x, floor + 2.0, at.z, 3.0) < floor + self.highest_step()
     }
 
@@ -99,7 +99,7 @@ impl ParkourWorld {
             && self.collisions.physical <= 0.0
             && !input.push_off
             && !self.in_deliberate_move()
-            && self.foot_lock_grace > 0.0
+            && self.visual.foot_lock_grace > 0.0
             && speed > 0.3;
         let highest = self.highest_step();
         if !walks || highest == 0.0 {

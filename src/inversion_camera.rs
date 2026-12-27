@@ -40,7 +40,7 @@ const MAX_ACCEL: f32 = 40.0;
 /// safety roll. The roll takes a third of a second at full speed: a camera that turned over with it
 /// would still be upside down when the character is running again.
 pub fn trunk_up(world: &ParkourWorld) -> Vec3 {
-    if world.fall.phase.is_down() || world.parkour_roll_timer > 0.0 {
+    if world.fall.phase.is_down() || world.safety_roll.is_active() {
         return Vec3::Y;
     }
     let up = |part| Quat::from_array(world.part_pose(part).rotation) * Vec3::Y;
