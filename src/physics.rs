@@ -2119,6 +2119,8 @@ impl ParkourWorld {
             let g = gain(auth.torso);
             let sp_stiff = if self.parkour_roll_timer > 0.0 || tight_ball_tuck || opening_flip_motor {
                 2600.0
+            } else if in_cartwheel_motor {
+                2300.0
             } else if firm_trick_land {
                 2000.0
             } else {
@@ -2126,6 +2128,8 @@ impl ParkourWorld {
             };
             let sp_damp = if self.parkour_roll_timer > 0.0 || tight_ball_tuck || opening_flip_motor {
                 100.0
+            } else if in_cartwheel_motor {
+                94.0
             } else if firm_trick_land {
                 88.0
             } else {
@@ -2144,6 +2148,8 @@ impl ParkourWorld {
                 4800.0
             } else if self.parkour_roll_timer > 0.0 {
                 3400.0
+            } else if in_cartwheel_motor {
+                2600.0
             } else if tight_ball_tuck {
                 2400.0
             } else {
@@ -2153,6 +2159,8 @@ impl ParkourWorld {
                 138.0
             } else if self.parkour_roll_timer > 0.0 {
                 116.0
+            } else if in_cartwheel_motor {
+                102.0
             } else if tight_ball_tuck {
                 98.0
             } else {
@@ -2838,6 +2846,27 @@ impl ParkourWorld {
                 wheel_axis * ((desired_wheel_w - cur_wheel_w) * 170.0).clamp(-w_cap, w_cap)
             };
 
+            // Stack the lower body into the vertical cartwheel plane (straight over or slightly
+            // forward on the chest side of the hands, never trailing behind the back!).
+            // `local_up.cross(&chest_fwd)` is strictly orthogonal to both `local_up` and `wheel_axis`
+            // so it corrects sagittal plane lean without interfering with wheeling or chest yaw.
+            let inv_w = (-local_up.y).clamp(0.0, 1.0);
+            let target_plane_dot = if self.cartwheel_from_bend { -0.16 } else { -0.11 } * inv_w;
+            let plane_err = target_plane_dot - local_up.dot(&chest_fwd);
+            let tilt_axis = local_up.cross(&chest_fwd);
+            let plane_t = if !finishing_cartwheel && tilt_axis.norm_squared() > 0.16 && telem.torso_up_dot < 0.50 {
+                let ax = tilt_axis.normalize();
+                let tw = pelvis_angvel.dot(&ax);
+                let gain_p = if any_hand_anchored || hands_on_floor || inv_w > 0.35 {
+                    if self.cartwheel_from_bend { 340.0 } else { 270.0 }
+                } else {
+                    180.0
+                };
+                ax * (plane_err * gain_p - tw * 32.0).clamp(-340.0, 340.0)
+            } else {
+                Vector::zeros()
+            };
+
             // Lead horizontal push through the moving end (torso on foot lunge, pelvis/hips on
             // handstand) so the anchored contact pivots cleanly instead of dragging!
             let (p_h_share, t_h_share) = if grounded_lunge && !from_run {
@@ -2852,7 +2881,7 @@ impl ParkourWorld {
                 vector![horiz_force.x * p_h_share, cart_support, horiz_force.z * p_h_share],
                 true,
             );
-            pelvis_rb.add_torque(wheel_torque * 0.65 + pelvis_yaw_t, true);
+            pelvis_rb.add_torque(wheel_torque * 0.65 + pelvis_yaw_t + plane_t * 0.65, true);
 
             let torso_rb = &mut self.rigid_body_set[torso_h];
             torso_rb.add_force(
@@ -2863,7 +2892,7 @@ impl ParkourWorld {
                 ],
                 true,
             );
-            torso_rb.add_torque(wheel_torque * 0.35 + torso_yaw_t, true);
+            torso_rb.add_torque(wheel_torque * 0.35 + torso_yaw_t + plane_t * 0.35, true);
             if head_clearance_push > 0.0 {
                 self.rigid_body_set[head_h]
                     .add_force(vector![0.0, head_clearance_push * 0.45, 0.0], true);

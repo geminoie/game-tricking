@@ -508,7 +508,7 @@ impl ParkourWorld {
     /// releases it smoothly on takeoff without position snaps or forearm flips.
     pub(crate) fn update_ground_hands(&mut self, dt: f32, input: &LimbInput) {
         const GROUND_PALM_H: f32 = 0.036;
-        const MAX_DROP: f32 = 0.12;
+        const MAX_DROP: f32 = 0.125;
         let telem = self.compute_telemetry();
         let wants_plant =
             input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
@@ -577,7 +577,9 @@ impl ParkourWorld {
                         .map(|h| Vec3::new(h.at[0], floor + GROUND_PALM_H, h.at[2]))
                         .unwrap_or(Vec3::new(w.x, floor + GROUND_PALM_H, w.z));
                     let horiz = (target_xz.x - s.x).hypot(target_xz.z - s.z);
-                    let max_vert = ((reach * 0.98).powi(2) - horiz.min(reach * 0.95).powi(2)).max(0.0).sqrt();
+                    // Seat pelvis at ~97% of full arm reach so planted elbows keep a slight, natural
+                    // athletic bend (~22-36 deg) instead of locking ramrod-straight or collapsing deep.
+                    let max_vert = ((reach * 0.97).powi(2) - horiz.min(reach * 0.94).powi(2)).max(0.0).sqrt();
                     let need = (s.y - (floor + GROUND_PALM_H) - max_vert).clamp(0.0, MAX_DROP);
                     let ramp = if locked {
                         1.0
@@ -734,7 +736,7 @@ impl ParkourWorld {
                         h.fingers = prev_f.lerp(desired_f, (dt * 18.0).min(1.0)).normalize_or(desired_f).to_array();
 
                         let arrived_y = next_at.y - floor;
-                        if (vis_clear <= 0.13 || phys_clear <= 0.11) && arrived_y <= 0.16 && h.weight >= 0.85 {
+                        if (vis_clear <= 0.13 || phys_clear <= 0.11) && arrived_y <= 0.12 && h.weight >= 0.85 {
                             // Touchdown: lock stationary on the floor at the arrived landing spot!
                             let floor_spot = Vec3::new(land_xz.x, floor + GROUND_PALM_H, land_xz.z);
                             let lock_spot = if (next_at - floor_spot).length() <= 0.08 {
@@ -744,7 +746,7 @@ impl ParkourWorld {
                             };
                             if (lock_spot - s).length() <= reach + 0.05 {
                                 h.at = lock_spot.to_array();
-                                h.weight = 1.0;
+                                h.weight = (h.weight + dt / 0.05).min(1.0);
                                 h.planted = true;
                             }
                         }

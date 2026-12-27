@@ -421,10 +421,10 @@ pub fn compute_coordinated_pose(
         input.torso_pitch > 0.35 && input.torso_pitch > input.torso_roll.abs() * 0.9;
     let standing_roll = rb < 0.25 && !cart_from_bend && input.torso_roll.abs() > 0.25;
     let con_spine_x = if in_cartwheel_plant {
-        // Straight-body cartwheel alignment; in bend handstand, slight thoracic extension (+0.20 rad)
-        // compensates for the 165-deg shoulder limit so straight arms stack vertically on the center line.
-        let entry_x = if standing_roll || cart_from_bend { -0.14 } else { -0.28 };
-        let hs_x = if cart_from_bend { 0.08 } else { -0.04 };
+        // Slightly hollow straight-body alignment so hips and legs stack vertically over or
+        // slightly in front of the hands instead of arching backward behind the shoulders.
+        let entry_x = if standing_roll || cart_from_bend { -0.14 } else { -0.24 };
+        let hs_x = -0.14;
         entry_x * (1.0 - cart_invert_w) + hs_x * cart_invert_w
     } else if input.torso_pitch >= 0.0 {
         -input.torso_pitch * 1.05
@@ -533,8 +533,9 @@ pub fn compute_coordinated_pose(
         // Keep chin tucked compactly into the ball during side/back-flip tucks
         clamp_limit(-0.40, limits.neck_x)
     } else if in_cartwheel_plant {
-        // Watch the concrete between the hands during cartwheel handstand
-        clamp_limit(0.24 * cart_invert_w, limits.neck_x)
+        // Watch the concrete directly between the hands during cartwheel handstand
+        let cart_gaze_w = ((cart_ph - 0.05) / 0.26).clamp(0.0, 1.0);
+        clamp_limit(0.73 * cart_gaze_w, limits.neck_x)
     } else if tgaze > 0.02 {
         // Spotting & landing a trick: eyes firmly on the ground, never dangling or looking at the sky!
         let level = clamp_limit(-ctx.torso_pitch_local * weights.head, limits.neck_x);
@@ -567,15 +568,16 @@ pub fn compute_coordinated_pose(
 
     // External vestibular head-stabilization only acts while physically supported by ground/hands;
     // in free fall the head stabilizes solely via internal neck muscles (zero external torque!).
-    // During trick landings and safety rolls, suppress upward vestibular righting so chin stays tucked.
-    let head_vestibular_strength = if proll > 0.08 {
+    // During trick landings, cartwheels, and safety rolls, suppress upward vestibular righting so
+    // the neck muscles cleanly spot the floor between the hands.
+    let head_vestibular_strength = if proll > 0.08 || in_cartwheel_plant {
         0.0
     } else if !telem.feet_grounded && !telem.hands_grounded {
         0.0
     } else if tland > 0.05 {
         weights.head * (1.0 - 0.90 * tland)
-    } else if in_cartwheel_plant || wants_bend_down {
-        weights.head * 0.18
+    } else if wants_bend_down {
+        weights.head * 0.12
     } else {
         weights.head
     };
@@ -841,16 +843,18 @@ pub fn compute_coordinated_pose(
         let (ry, rz) = outward_yz(rx, 0.26, 1.0);
         (rx, ly, lz, el, rx, ry, rz, el)
     } else if in_cartwheel_plant {
-        // Sequential straight-arm hand-plant: lead hand reaches down first ahead of the trailing
-        // hand on lunge entry, then both lock straight overhead over the floor in handstand.
+        // Sequential athletic hand-plant with a slight natural elbow bend (~14-16 deg motor target,
+        // ~24-34 deg loaded) so the arms absorb load cleanly without collapsing push-off height.
         let invert_w = ((cart_ph - 0.15) / 0.35).clamp(0.0, 1.0);
-        let lead_x = 2.82 + 0.04 * invert_w;
-        let trail_x = 2.48 + 0.38 * invert_w;
-        let splay = 0.15;
+        let lead_x = 2.78 + 0.05 * invert_w;
+        let trail_x = 2.46 + 0.37 * invert_w;
+        let splay = 0.16;
+        let bend_lead = 0.14 + 0.05 * invert_w;
+        let bend_trail = 0.16 + 0.05 * invert_w;
         if ctx.cartwheel_roll_sign >= 0.0 {
-            (lead_x, 0.0, splay, 0.05, trail_x, 0.0, -splay, 0.07)
+            (lead_x, 0.0, splay, bend_lead, trail_x, 0.0, -splay, bend_trail)
         } else {
-            (trail_x, 0.0, splay, 0.07, lead_x, 0.0, -splay, 0.05)
+            (trail_x, 0.0, splay, bend_trail, lead_x, 0.0, -splay, bend_lead)
         }
     } else if input.arm_raise > 0.1 {
         let lift = input.arm_raise * 2.48;
@@ -1141,7 +1145,7 @@ pub fn compute_coordinated_pose(
         } else {
             (0.04, -0.34, -0.12)
         };
-        let whip = if input.kick_left { 0.22 } else { 0.06 };
+        let whip = if input.kick_left { 0.28 } else { 0.28 };
         (
             lunge_hx * (1.0 - cart_v) + whip * cart_v,
             0.0,
@@ -1175,7 +1179,7 @@ pub fn compute_coordinated_pose(
         } else {
             (0.04, 0.34, -0.12)
         };
-        let whip = if input.kick_right { -0.16 } else { 0.06 };
+        let whip = if input.kick_right { -0.16 } else { 0.28 };
         (
             lunge_hx * (1.0 - cart_v) + whip * cart_v,
             0.0,

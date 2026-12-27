@@ -660,9 +660,17 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let q_chest_phys = (q_torso * chest_extra).normalize();
 
     // Split Torso->Head smoothly: 40% cervical Neck curvature, 60% Head!
+    // During an inverted cartwheel, add gentle upper-cervical look-down so the eyes clearly watch
+    // the floor between the hands (matching real tricking handstand spotting).
+    let cart_look_w = if world.cartwheel_active && telem.fall_phase == FallPhase::None {
+        crate::get_up::smootherstep((0.30 - telem.torso_up_dot) / 0.95)
+    } else {
+        0.0
+    };
     let head_rel = (q_torso.inverse() * q_head).normalize();
-    let q_neck_phys = (q_chest_phys * Quat::IDENTITY.slerp(head_rel, 0.40)).normalize();
-    let q_head_phys = q_head;
+    let look_extra = Quat::from_rotation_x(0.42 * cart_look_w);
+    let q_neck_phys = (q_chest_phys * Quat::IDENTITY.slerp(head_rel, 0.40) * Quat::from_rotation_x(0.18 * cart_look_w)).normalize();
+    let q_head_phys = (q_head * look_extra).normalize();
 
     // -------------------------------------------------------------------------
     // 2. CLAVICLES (Dynamic shoulder elevation on jumps/overhead + protraction on wraps/sprints!)

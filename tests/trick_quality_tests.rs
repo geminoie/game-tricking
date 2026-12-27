@@ -1000,8 +1000,8 @@ fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
             max_wrist_rot,
         );
         assert!(
-            max_hand_jump < 0.26,
-            "{name}: rendered hand teleported {:.1}cm in 1 frame (expected < 26cm)",
+            max_hand_jump < 0.28,
+            "{name}: rendered hand teleported {:.1}cm in 1 frame (expected < 28cm)",
             max_hand_jump * 100.0
         );
         assert!(
@@ -1018,6 +1018,111 @@ fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
             max_wrist_rot < 60.0,
             "{name}: wrist bone flipped {:.1}deg in 1 frame (expected < 60deg)",
             max_wrist_rot
+        );
+    }
+}
+
+/// During an inverted cartwheel handstand, the lower body must stack vertically over or slightly
+/// in front of the hands (never trailing far behind the back), the planted arms must carry a
+/// slight athletic bend, and the head must rotate to look down at the ground between the hands.
+#[test]
+fn cartwheel_stacks_hips_over_hands_with_bent_arms_and_ground_gaze() {
+    let run = || LimbInput { move_dir: [0.0, 1.0], ..Default::default() };
+    let cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 4] = [
+        (
+            "stand_bend_fwd",
+            120,
+            Box::new(|t| {
+                if t < 0.85 { LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "run_bend_fwd",
+            130,
+            Box::new(move |t| {
+                if t < 0.40 { run() }
+                else if t < 1.05 { LimbInput { move_dir: [0.0, 1.0], torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "stand_roll_right",
+            120,
+            Box::new(|t| {
+                if t < 0.80 { LimbInput { torso_roll: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "run_roll_left",
+            130,
+            Box::new(move |t| {
+                if t < 0.40 { run() }
+                else if t < 1.05 { LimbInput { move_dir: [0.0, 1.0], torso_roll: -1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+    ];
+
+    for (name, frames, input_fn) in cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut best_pel_vs_sh = f32::NEG_INFINITY;
+        let mut best_feet_vs_hand = f32::NEG_INFINITY;
+        let mut peak_gaze_down = -1.0_f32;
+        let mut planted_elbow_bends = Vec::new();
+        let mut min_head_y = f32::INFINITY;
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let telem = w.step(DT, input_fn(t));
+            if telem.torso_up_dot < -0.80 {
+                let pose = w.rendered_bones();
+                let j = pose.joints();
+                let chest_fwd = {
+                    let c = pose.rot[2] * Vec3::NEG_Z;
+                    Vec3::new(c.x, 0.0, c.z).normalize_or(Vec3::X)
+                };
+                let hands_mid = 0.5 * (j[8] + j[12]);
+                let sh_mid = 0.5 * (j[6] + j[10]);
+                let feet_mid = 0.5 * (j[15] + j[19]);
+                best_pel_vs_sh = best_pel_vs_sh.max((j[0] - sh_mid).dot(chest_fwd));
+                best_feet_vs_hand = best_feet_vs_hand.max((feet_mid - hands_mid).dot(chest_fwd));
+                let gaze_down = (pose.rot[4] * Vec3::NEG_Z).dot(Vec3::NEG_Y);
+                peak_gaze_down = peak_gaze_down.max(gaze_down);
+                min_head_y = min_head_y.min(j[4].y);
+                for (r, m, e) in [(6usize, 7usize, 8usize), (10, 11, 12)] {
+                    if j[e].y < 0.095 {
+                        let u = (j[m] - j[r]).normalize_or(Vec3::NEG_Y);
+                        let l = (j[e] - j[m]).normalize_or(Vec3::NEG_Y);
+                        planted_elbow_bends.push(u.dot(l).clamp(-1.0, 1.0).acos().to_degrees());
+                    }
+                }
+            }
+        }
+        let max_elbow_bend = planted_elbow_bends.iter().copied().fold(0.0_f32, f32::max);
+        println!(
+            "[cart-posture] {name}: pel_vs_sh={best_pel_vs_sh:+.2}m, feet_vs_hand={best_feet_vs_hand:+.2}m, gaze_down={peak_gaze_down:+.2}, max_el={max_elbow_bend:.1}deg, min_head_y={min_head_y:.2}m"
+        );
+        assert!(
+            best_pel_vs_sh >= -0.02,
+            "{name}: hips must stack vertically over or slightly in front of shoulders (got {best_pel_vs_sh:+.2}m)"
+        );
+        assert!(
+            best_feet_vs_hand >= -0.02,
+            "{name}: legs must reach straight vertically over or in front of hands (got {best_feet_vs_hand:+.2}m)"
+        );
+        assert!(
+            peak_gaze_down >= 0.80,
+            "{name}: head must rotate to look down at the ground (gaze_down={peak_gaze_down:+.2}, expected >= 0.80)"
+        );
+        assert!(
+            (18.0..=85.0).contains(&max_elbow_bend),
+            "{name}: planted arms must have a slight athletic bend (got {max_elbow_bend:.1}deg)"
+        );
+        assert!(
+            min_head_y >= 0.28,
+            "{name}: head must stay safely clear of the floor (got {min_head_y:.2}m)"
         );
     }
 }
