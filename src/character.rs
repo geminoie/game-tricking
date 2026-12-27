@@ -651,19 +651,21 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     // Split Pelvis->Torso bend/twist smoothly: 45% Spine, 55% Chest + living breath & stride counter-wave!
     let torso_rel = (q_pelvis.inverse() * q_torso).normalize();
     let q_spine_phys = (q_pelvis * Quat::IDENTITY.slerp(torso_rel, 0.45)).normalize();
-    let roll_tuck_w = if world.parkour_roll_timer > 0.0 && telem.fall_phase == FallPhase::None {
-        let u = world.parkour_roll_progress();
-        let entry = crate::get_up::smootherstep(u / 0.12);
-        let exit = 1.0 - crate::get_up::smootherstep((u - 0.68) / 0.24);
-        entry * exit
-    } else {
-        0.0
-    };
+    let (roll_tuck_w, roll_straight_w) =
+        if world.parkour_roll_timer > 0.0 && telem.fall_phase == FallPhase::None {
+            let u = world.parkour_roll_progress();
+            let entry = crate::get_up::smootherstep(u / 0.12);
+            let tuck_exit = 1.0 - crate::get_up::smootherstep((u - 0.68) / 0.24);
+            let yaw_exit = 1.0 - crate::get_up::smootherstep((u - 0.88) / 0.12);
+            (entry * tuck_exit, entry * yaw_exit)
+        } else {
+            (0.0, 0.0)
+        };
     let chest_extra = Quat::from_euler(
         EulerRot::XYZ,
         0.025 * breath - 0.04 * sprint_f - 0.28 * roll_tuck_w,
-        (-gp.sin() * (0.06 * walk_f + 0.07 * sprint_f)) * (1.0 - roll_tuck_w),
-        (gp.sin() * 0.03 * walk_f) * (1.0 - roll_tuck_w),
+        (-gp.sin() * (0.06 * walk_f + 0.07 * sprint_f)) * (1.0 - roll_straight_w),
+        (gp.sin() * 0.03 * walk_f) * (1.0 - roll_straight_w),
     );
     let q_chest_phys = (q_torso * chest_extra).normalize();
 
