@@ -269,6 +269,10 @@ pub struct PoseContext {
     pub cartwheel_phase: f32,
     /// Cartwheel wheeling side (`+1.0` = left hand first, `-1.0` = right hand first).
     pub cartwheel_roll_sign: f32,
+    /// True when the active cartwheel was entered from a forward bend (`Bend + Plant`).
+    pub cartwheel_from_bend: bool,
+    /// True once the second hand has been put down during a forward-bend cartwheel, unlocking torso rotation.
+    pub cartwheel_bend_turn_ready: bool,
     /// Wall-kick foot-plant & push-off phase: `0.0` = inactive, `0.01..1.0` = airborne approach /
     /// foot planted squarely on the wall (hands clear of wall), `-1.0..-0.01` = explosive leg
     /// extension pushing off the wall with opposite knee drive and double-uppercut arm throw.
@@ -311,6 +315,8 @@ impl Default for PoseContext {
             side_flip_set: (0.0, 0.0),
             cartwheel_phase: 0.0,
             cartwheel_roll_sign: 1.0,
+            cartwheel_from_bend: false,
+            cartwheel_bend_turn_ready: false,
             wall_kick_phase: 0.0,
         }
     }
@@ -419,39 +425,68 @@ pub fn compute_coordinated_pose(
         * (1.0 - proll);
 
     let cart_invert_w = ((cart_ph - 0.12) / 0.35).clamp(0.0, 1.0);
-    let cart_from_bend =
-        input.torso_pitch > 0.35 && input.torso_pitch > input.torso_roll.abs() * 0.9;
+    let cart_from_bend = ctx.cartwheel_from_bend
+        || (input.torso_pitch > 0.35 && input.torso_pitch > input.torso_roll.abs() * 0.9);
+    let bend_pre_turn = cart_from_bend && !ctx.cartwheel_bend_turn_ready;
     let standing_roll = rb < 0.25 && !cart_from_bend && input.torso_roll.abs() > 0.25;
     let con_spine_x = if in_cartwheel_plant {
         // Slightly hollow straight-body alignment so hips and legs stack vertically over or
         // slightly in front of the hands instead of arching backward behind the shoulders.
-        let entry_x = if standing_roll || cart_from_bend { -0.14 } else { -0.24 };
-        let hs_x = -0.14;
+        let entry_x = if bend_pre_turn {
+            -0.22
+        } else if standing_roll || cart_from_bend {
+            -0.16
+        } else {
+            -0.24
+        };
+        let hs_x = if cart_from_bend && !bend_pre_turn && telem.torso_up_dot > -0.75 {
+            -0.42
+        } else {
+            -0.18
+        };
         entry_x * (1.0 - cart_invert_w) + hs_x * cart_invert_w
+    } else if cart_snap > 0.05 && cart_from_bend && !input.arm_tuck {
+        // End of front cartwheel / round-off snap-down: hollow forward + lateral downward bend
+        // so the torso clearly bends and aims both legs downward toward the ground, easing back
+        // upright as the feet reach the floor for the explosive two-foot Cart-Full punch!
+        let bend_w = crate::get_up::smootherstep((0.55 - telem.torso_up_dot) / 0.38);
+        -0.44 * bend_w
     } else if input.torso_pitch >= 0.0 {
         -input.torso_pitch * 1.05
     } else {
         -input.torso_pitch * 0.55
     };
     let con_spine_z = if in_cartwheel_plant {
-        // Natural side-lunge dip on standing rolling entry, opening straight once inverted
-        let entry_z = if standing_roll {
-            -input.torso_roll * 0.48
+        if bend_pre_turn {
+            // Stay squarely straight forward (no early sideways lean) until the second hand plants
+            0.0
         } else {
-            ctx.cartwheel_roll_sign * 0.16
-        };
-        entry_z * (1.0 - cart_invert_w)
+            // Natural side-lunge dip on standing rolling entry, opening straight once inverted
+            let entry_z = if standing_roll {
+                -input.torso_roll * 0.48
+            } else {
+                ctx.cartwheel_roll_sign * 0.16
+            };
+            entry_z * (1.0 - cart_invert_w)
+        }
+    } else if cart_snap > 0.05 && cart_from_bend && !input.arm_tuck {
+        // Bend torso laterally toward the ground side (-roll_sign) during sideways snap-down
+        // so the hips & legs angle downward toward the concrete instead of flying flat!
+        let bend_w = crate::get_up::smootherstep((0.55 - telem.torso_up_dot) / 0.38);
+        -0.52 * bend_w * ctx.cartwheel_roll_sign
     } else {
         -input.torso_roll * 0.55
     };
     // Turning the head naturally recruits slight upper-spine follow-through on ground,
     // and lighter internal neck-dominant turn in mid-air (minimizing Newton's-3rd-Law hip counter-yaw).
-    let con_spine_y = if in_cartwheel_plant && !standing_roll {
+    let con_spine_y = if (in_cartwheel_plant && !standing_roll)
+        || (cart_snap > 0.05 && cart_from_bend && !input.arm_tuck)
+    {
         if cart_from_bend {
-            // Keep shoulders squarely aligned with pelvis (90 deg sideways) so hands plant straight front-and-back
+            // Keep shoulders squarely aligned with pelvis so hips & torso turn together as one unit
             0.0
         } else {
-            -ctx.cartwheel_roll_sign * 0.24 * (1.0 - cart_invert_w)
+            -ctx.cartwheel_roll_sign * 0.18 * (1.0 - cart_invert_w)
         }
     } else if telem.feet_grounded {
         -input.head_turn * 0.26
@@ -486,7 +521,7 @@ pub fn compute_coordinated_pose(
     let torso_pitch_demand =
         if proll > 0.1 || svault > 0.1 || deep_bend_tuck || side_ball_tuck || back_ball_tuck {
             0.0
-        } else if in_cartwheel_plant {
+        } else if in_cartwheel_plant || (cart_snap > 0.05 && cart_from_bend && !input.arm_tuck) {
             1.0
         } else if air_tuck {
             input.torso_pitch.abs() * 0.15
@@ -495,14 +530,16 @@ pub fn compute_coordinated_pose(
         };
     let torso_roll_demand = if proll > 0.1 {
         0.0
-    } else if in_cartwheel_plant {
+    } else if in_cartwheel_plant || (cart_snap > 0.05 && cart_from_bend && !input.arm_tuck) {
         1.0
     } else {
         input.torso_roll.abs()
     };
     let torso_yaw_demand = if proll > 0.1 {
         0.0
-    } else if in_cartwheel_plant && !standing_roll {
+    } else if (in_cartwheel_plant && !standing_roll)
+        || (cart_snap > 0.05 && cart_from_bend && !input.arm_tuck)
+    {
         0.85
     } else {
         input.head_turn.abs() * if telem.feet_grounded { 0.65 } else { 0.40 }
@@ -540,6 +577,13 @@ pub fn compute_coordinated_pose(
         // Watch the concrete directly between the hands during cartwheel handstand
         let cart_gaze_w = ((cart_ph - 0.05) / 0.26).clamp(0.0, 1.0);
         clamp_limit(0.73 * cart_gaze_w, limits.neck_x)
+    } else if cart_snap > 0.05 {
+        // Keep watching the ground through the end of the cartwheel / snap-down: extend neck
+        // while inverted (up < 0) and smoothly tuck chin downward as the torso rises past horizontal.
+        let inv_w = crate::get_up::smootherstep((0.15 - telem.torso_up_dot) / 0.50);
+        let up_w = crate::get_up::smootherstep((telem.torso_up_dot + 0.10) / 0.45)
+            * crate::get_up::smootherstep((0.75 - telem.torso_up_dot) / 0.30);
+        clamp_limit(0.68 * inv_w - 0.48 * up_w, limits.neck_x)
     } else if tgaze > 0.02 {
         // Spotting & landing a trick: eyes firmly on the ground, never dangling or looking at the sky!
         let level = clamp_limit(-ctx.torso_pitch_local * weights.head, limits.neck_x);
@@ -550,8 +594,12 @@ pub fn compute_coordinated_pose(
     let sub_neck_z = if proll > 0.08 {
         // Keep head straight centered during the safety roll (no sideways tilt!)
         0.0
-    } else if (air_tuck && !twist_tuck) || tland > 0.05 || in_cartwheel_plant {
-        clamp_limit(-ctx.torso_roll_local * weights.head * (1.0 - tland) * if in_cartwheel_plant { 0.25 } else { 1.0 }, limits.neck_z)
+    } else if (air_tuck && !twist_tuck) || tland > 0.05 || in_cartwheel_plant || cart_snap > 0.05 {
+        clamp_limit(
+            -ctx.torso_roll_local * weights.head * (1.0 - tland)
+                * if in_cartwheel_plant || cart_snap > 0.05 { 0.25 } else { 1.0 },
+            limits.neck_z,
+        )
     } else {
         clamp_limit(-ctx.torso_roll_local * weights.head, limits.neck_z)
     };
@@ -562,19 +610,28 @@ pub fn compute_coordinated_pose(
     } else {
         0.0
     };
-    let sub_neck_y = clamp_limit(
-        ((ctx.turn_lean * 0.9).clamp(-0.30, 0.30) - 0.04 * idle_w + sf_look) * (1.0 - proll),
-        limits.neck_y,
-    );
+    let sub_neck_y = if (in_cartwheel_plant && cart_from_bend) || cart_snap > 0.05 {
+        // Keep head aligned squarely with the turning torso (facing the right side of travel)
+        0.0
+    } else {
+        clamp_limit(
+            ((ctx.turn_lean * 0.9).clamp(-0.30, 0.30) - 0.04 * idle_w + sf_look) * (1.0 - proll),
+            limits.neck_y,
+        )
+    };
 
-    let head_yaw_demand = if proll > 0.08 { 0.0 } else { input.head_turn.abs() };
+    let head_yaw_demand = if proll > 0.08 || (in_cartwheel_plant && cart_from_bend) || cart_snap > 0.05 {
+        0.0
+    } else {
+        input.head_turn.abs()
+    };
     let con_neck_y = -input.head_turn * 1.12;
 
     // External vestibular head-stabilization only acts while physically supported by ground/hands;
     // in free fall the head stabilizes solely via internal neck muscles (zero external torque!).
     // During trick landings, cartwheels, and safety rolls, suppress upward vestibular righting so
     // the neck muscles cleanly spot the floor between the hands.
-    let head_vestibular_strength = if proll > 0.08 || in_cartwheel_plant {
+    let head_vestibular_strength = if proll > 0.08 || in_cartwheel_plant || cart_snap > 0.05 {
         0.0
     } else if !telem.feet_grounded && !telem.hands_grounded {
         0.0
@@ -849,25 +906,78 @@ pub fn compute_coordinated_pose(
             (0.08, 0.04, -0.42, 2.06, 0.08, -0.04, 0.42, 2.06)
         }
     } else if cart_snap > 0.05 {
-        // Snap-down onto both feet: pull arms crisply off the floor while inverted, then drive
-        // arms up on the two-foot punch with elbows cleanly outside the shoulders!
-        let (rx, el) = if telem.feet_grounded { (2.10, 0.25) } else { (0.95, 1.15) };
-        let (ly, lz) = outward_yz(rx, 0.26, -1.0);
-        let (ry, rz) = outward_yz(rx, 0.26, 1.0);
-        (rx, ly, lz, el, rx, ry, rz, el)
-    } else if in_cartwheel_plant {
-        // Sequential athletic hand-plant with a slight natural elbow bend (~14-16 deg motor target,
-        // ~24-34 deg loaded) so the arms absorb load cleanly without collapsing push-off height.
-        let invert_w = ((cart_ph - 0.15) / 0.35).clamp(0.0, 1.0);
-        let lead_x = 2.78 + 0.05 * invert_w;
-        let trail_x = 2.46 + 0.37 * invert_w;
-        let splay = 0.16;
-        let bend_lead = 0.14 + 0.05 * invert_w;
-        let bend_trail = 0.16 + 0.05 * invert_w;
-        if ctx.cartwheel_roll_sign >= 0.0 {
-            (lead_x, 0.0, splay, bend_lead, trail_x, 0.0, -splay, bend_trail)
+        // End of cartwheel / snap-down onto both feet:
+        // - In front/bend cartwheel, keep the trailing push-off arm (right arm when roll_sign >= 0)
+        //   raised overhead right above the ground through the end of the cartwheel while the lead
+        //   arm lifts ahead, then bring both smoothly together for the two-foot punch.
+        // - In side/roll cartwheel, preserve the crisp classic Cart-Full arm swing into the punch.
+        let up_u = crate::get_up::smootherstep((telem.torso_up_dot - 0.65) / 0.30);
+        if cart_from_bend {
+            let bend_up_u = crate::get_up::smootherstep((telem.torso_up_dot - 0.65) / 0.30);
+            let lead_rx = 1.98;
+            let lead_el = 0.58;
+            let trail_rx = 2.55 + (1.92 - 2.55) * bend_up_u;
+            let trail_el = 0.22 + (0.46 - 0.22) * bend_up_u;
+            let (l_rx, l_el, r_rx, r_el) = if ctx.cartwheel_roll_sign >= 0.0 {
+                (lead_rx, lead_el, trail_rx, trail_el)
+            } else {
+                (trail_rx, trail_el, lead_rx, lead_el)
+            };
+            let (ly, lz) = outward_yz(l_rx, 0.26, -1.0);
+            let (ry, rz) = outward_yz(r_rx, 0.26, 1.0);
+            (l_rx, ly, lz, l_el, r_rx, ry, rz, r_el)
         } else {
-            (trail_x, 0.0, splay, bend_trail, lead_x, 0.0, -splay, bend_lead)
+            let rx = 0.85 + (2.05 - 0.85) * up_u;
+            let el = 1.32 + (0.44 - 1.32) * up_u;
+            let (ly, lz) = outward_yz(rx, 0.26, -1.0);
+            let (ry, rz) = outward_yz(rx, 0.26, 1.0);
+            (rx, ly, lz, el, rx, ry, rz, el)
+        }
+    } else if in_cartwheel_plant {
+        // Keep each arm straight while reaching toward the floor; once a hand actually plants on
+        // concrete, take a slight athletic elbow bend (~10-12 deg motor target, ~22-30 deg loaded).
+        let invert_w = ((cart_ph - 0.15) / 0.35).clamp(0.0, 1.0);
+        let l_clear = telem.left_hand_pos[1] - telem.ground_y;
+        let r_clear = telem.right_hand_pos[1] - telem.ground_y;
+        let l_plant_w = if telem.hands_grounded {
+            crate::get_up::smootherstep((0.18 - l_clear) / 0.08)
+        } else {
+            0.0
+        };
+        let r_plant_w = if telem.hands_grounded {
+            crate::get_up::smootherstep((0.18 - r_clear) / 0.08)
+        } else {
+            0.0
+        };
+        let l_bend = 0.02 + (0.14 + 0.05 * invert_w) * l_plant_w;
+        let r_bend = 0.02 + (0.14 + 0.05 * invert_w) * r_plant_w;
+        if bend_pre_turn {
+            // Forward-bending cartwheel before 2nd hand touches down: lead arm reaches straight
+            // down closer in front of the body to plant first, while trailing arm sweeps OUTWARD
+            // around its own side of the body (never crossing across the chest or head!) overhead!
+            let lead_x = 2.26 + 0.42 * invert_w;
+            let trail_x = 2.86 + 0.04 * invert_w;
+            let lead_splay = 0.14;
+            let trail_splay = 0.42 * (1.0 - 0.50 * invert_w);
+            if ctx.cartwheel_roll_sign >= 0.0 {
+                let (ly, lz) = outward_yz(lead_x, lead_splay, -1.0);
+                let (ry, rz) = outward_yz(trail_x, trail_splay, 1.0);
+                (lead_x, ly, lz, l_bend, trail_x, ry, rz, r_bend)
+            } else {
+                let (ly, lz) = outward_yz(trail_x, trail_splay, -1.0);
+                let (ry, rz) = outward_yz(lead_x, lead_splay, 1.0);
+                (trail_x, ly, lz, l_bend, lead_x, ry, rz, r_bend)
+            }
+        } else {
+            // Side cartwheel & inverted handstand: sequential overhead reach (~141-162 deg)
+            let lead_x = 2.78 + 0.05 * invert_w;
+            let trail_x = 2.46 + 0.37 * invert_w;
+            let splay = 0.15;
+            if ctx.cartwheel_roll_sign >= 0.0 {
+                (lead_x, 0.0, splay, l_bend, trail_x, 0.0, -splay, r_bend)
+            } else {
+                (trail_x, 0.0, splay, l_bend, lead_x, 0.0, -splay, r_bend)
+            }
         }
     } else if input.arm_raise > 0.1 {
         let lift = input.arm_raise * 2.48;
@@ -1126,42 +1236,76 @@ pub fn compute_coordinated_pose(
         (1.66, 0.0, -0.05, -2.28)
     };
 
-    // Cartwheel leg staging: while upright on the feet (cart_ph < 0.40), plant the lead leg in a
-    // grounded lunge instead of splaying sideways (eliminating foot sliding!), then open into a
-    // wide gymnastic V-split (~88 deg) once hands bear weight / torso inverts!
+    // Cartwheel leg staging: smoothly blend from grounded lunge into wide gymnastic V-split
+    // (~88 deg) as the body inverts, and smoothly back as it exits upright (zero 1-frame leg snaps!).
     let cart_v = if in_cartwheel_plant {
-        if telem.hands_grounded || telem.torso_up_dot < 0.25 {
-            1.0
-        } else {
-            ((cart_ph - 0.22) / 0.30).clamp(0.0, 1.0)
-        }
+        crate::get_up::smootherstep((0.72 - telem.torso_up_dot) / 0.55)
     } else {
         0.0
     };
+    let min_foot_clear = telem.left_foot_pos[1].min(telem.right_foot_pos[1]) - telem.ground_y;
+    let snap_land_u = crate::get_up::smootherstep((0.28 - min_foot_clear) / 0.22);
+    let run_entry_u = crate::get_up::smootherstep((telem.speed_horiz - 1.0) / 0.9);
+    // During front/bend cartwheel snap-down: keep staggered cartwheel split briefly while inverted
+    // at apex (right leg in front, left leg behind), then close and angle BOTH legs downward
+    // toward the ground side (+hip_z * roll_sign) before cushioning into the two-foot punch!
+    let snap_close_u = if cart_from_bend {
+        crate::get_up::smootherstep((telem.torso_up_dot - (-0.97)) / 0.36)
+    } else {
+        1.0
+    };
+    let snap_pike_u = if cart_from_bend {
+        crate::get_up::smootherstep((telem.torso_up_dot - (-0.88)) / 0.40)
+            * crate::get_up::smootherstep((0.56 - telem.torso_up_dot) / 0.34)
+    } else {
+        0.0
+    };
+    let bend_theta = telem.torso_up_dot.clamp(-1.0, 1.0).acos();
+    let bend_inv_late = crate::get_up::smootherstep((-telem.torso_up_dot - 0.25) / 0.45);
     let (con_l_hip_x, con_l_hip_y, con_l_hip_z, con_l_knee_x) = if cart_snap > 0.05 && !input.arm_tuck {
-        // Reach down with both legs together during snap-down so both soles plant
-        // flush on concrete together, then coil cleanly into the two-foot punch!
-        let (hx, kx) = if telem.feet_grounded { (0.28, -0.40) } else { (0.14, -0.18) };
-        (hx, 0.0, -0.09, kx)
+        let air_hx = if cart_from_bend { 0.22 + 0.34 * snap_pike_u } else { 0.14 };
+        let air_kx = if cart_from_bend { -0.14 } else { -0.18 };
+        let hx = air_hx + (0.42 - air_hx) * snap_land_u;
+        let kx = air_kx + (-0.64 - air_kx) * snap_land_u;
+        let hz = if cart_from_bend {
+            let air_hz = if ctx.cartwheel_roll_sign >= 0.0 {
+                -0.52 * (1.0 - snap_close_u) + 0.22 * snap_close_u
+            } else {
+                -0.56 * (1.0 - snap_close_u) + (-0.26) * snap_close_u
+            };
+            air_hz + (-0.09 - air_hz) * snap_land_u
+        } else {
+            -0.09
+        };
+        (hx, 0.0, hz, kx)
     } else if in_cartwheel_plant {
         // Running cartwheel enters through a sagittal hurdle-lunge before turning sideways;
         // standing roll/bend plant stays in the coronal plane so planted soles never scissor-slide.
+        // In front/bending cartwheel entry (`bend_pre_turn`), the lead push-off leg hinges vertical
+        // (`hx ≈ bend_theta`) so its foot stays planted and takes off LATER, while the trailing leg
+        // kicks straight back & HIGH UP first (`hx = -0.60`)!
         let lead_left = ctx.cartwheel_roll_sign >= 0.0;
-        let running_entry = telem.speed_horiz > 1.4;
-        let (lunge_hx, lunge_hz, lunge_kx) = if running_entry {
-            if lead_left { (0.46, -0.16, -0.44) } else { (-0.22, -0.22, -0.14) }
-        } else if lead_left {
-            (0.10, -0.22, -0.20)
+        let (stand_hx, stand_hz, stand_kx) = if lead_left { (0.10, -0.22, -0.20) } else { (0.04, -0.34, -0.12) };
+        let (run_hx, run_hz, run_kx) = if lead_left { (0.46, -0.16, -0.44) } else { (-0.22, -0.22, -0.14) };
+        let lunge_hx = stand_hx + (run_hx - stand_hx) * run_entry_u;
+        let lunge_hz = stand_hz + (run_hz - stand_hz) * run_entry_u;
+        let lunge_kx = stand_kx + (run_kx - stand_kx) * run_entry_u;
+        if bend_pre_turn {
+            let (hx, hz, kx) = if lead_left {
+                ((bend_theta * 0.68).clamp(0.20, 0.96) * (1.0 - 0.55 * bend_inv_late), -0.14, -0.08)
+            } else {
+                (-0.60, -0.14, -0.04)
+            };
+            (hx, 0.0, hz, kx)
         } else {
-            (0.04, -0.34, -0.12)
-        };
-        let whip = if input.kick_left { 0.28 } else { 0.28 };
-        (
-            lunge_hx * (1.0 - cart_v) + whip * cart_v,
-            0.0,
-            lunge_hz * (1.0 - cart_v) + (-0.79) * cart_v,
-            lunge_kx * (1.0 - cart_v) + (-0.08) * cart_v,
-        )
+            let whip = 0.30;
+            (
+                lunge_hx * (1.0 - cart_v) + whip * cart_v,
+                0.0,
+                lunge_hz * (1.0 - cart_v) + (-0.79) * cart_v,
+                lunge_kx * (1.0 - cart_v) + (-0.08) * cart_v,
+            )
+        }
     } else if input.kick_left {
         (1.66, 0.0, -0.26, -0.18)
     } else if input.arm_tuck {
@@ -1177,25 +1321,44 @@ pub fn compute_coordinated_pose(
     };
 
     let (con_r_hip_x, con_r_hip_y, con_r_hip_z, con_r_knee_x) = if cart_snap > 0.05 && !input.arm_tuck {
-        let (hx, kx) = if telem.feet_grounded { (0.28, -0.40) } else { (0.14, -0.18) };
-        (hx, 0.0, 0.09, kx)
+        let air_hx = if cart_from_bend { 0.22 + 0.34 * snap_pike_u } else { 0.14 };
+        let air_kx = if cart_from_bend { -0.14 } else { -0.18 };
+        let hx = air_hx + (0.42 - air_hx) * snap_land_u;
+        let kx = air_kx + (-0.64 - air_kx) * snap_land_u;
+        let hz = if cart_from_bend {
+            let air_hz = if ctx.cartwheel_roll_sign >= 0.0 {
+                0.56 * (1.0 - snap_close_u) + 0.26 * snap_close_u
+            } else {
+                0.52 * (1.0 - snap_close_u) + (-0.22) * snap_close_u
+            };
+            air_hz + (0.09 - air_hz) * snap_land_u
+        } else {
+            0.09
+        };
+        (hx, 0.0, hz, kx)
     } else if in_cartwheel_plant {
         let lead_right = ctx.cartwheel_roll_sign < 0.0;
-        let running_entry = telem.speed_horiz > 1.4;
-        let (lunge_hx, lunge_hz, lunge_kx) = if running_entry {
-            if lead_right { (0.46, 0.16, -0.44) } else { (-0.22, 0.22, -0.14) }
-        } else if lead_right {
-            (0.10, 0.22, -0.20)
+        let (stand_hx, stand_hz, stand_kx) = if lead_right { (0.10, 0.22, -0.20) } else { (0.04, 0.34, -0.12) };
+        let (run_hx, run_hz, run_kx) = if lead_right { (0.46, 0.16, -0.44) } else { (-0.22, 0.22, -0.14) };
+        let lunge_hx = stand_hx + (run_hx - stand_hx) * run_entry_u;
+        let lunge_hz = stand_hz + (run_hz - stand_hz) * run_entry_u;
+        let lunge_kx = stand_kx + (run_kx - stand_kx) * run_entry_u;
+        if bend_pre_turn {
+            let (hx, hz, kx) = if lead_right {
+                ((bend_theta * 0.68).clamp(0.20, 0.96) * (1.0 - 0.55 * bend_inv_late), 0.14, -0.08)
+            } else {
+                (-0.60, 0.14, -0.04)
+            };
+            (hx, 0.0, hz, kx)
         } else {
-            (0.04, 0.34, -0.12)
-        };
-        let whip = if input.kick_right { -0.16 } else { 0.28 };
-        (
-            lunge_hx * (1.0 - cart_v) + whip * cart_v,
-            0.0,
-            lunge_hz * (1.0 - cart_v) + 0.79 * cart_v,
-            lunge_kx * (1.0 - cart_v) + (-0.08) * cart_v,
-        )
+            let whip = if input.kick_right { -0.16 } else { 0.30 };
+            (
+                lunge_hx * (1.0 - cart_v) + whip * cart_v,
+                0.0,
+                lunge_hz * (1.0 - cart_v) + 0.79 * cart_v,
+                lunge_kx * (1.0 - cart_v) + (-0.08) * cart_v,
+            )
+        }
     } else if input.kick_right {
         (1.66, 0.0, 0.26, -0.18)
     } else if input.arm_tuck {

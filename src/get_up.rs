@@ -296,7 +296,12 @@ impl BonePose {
             let joints = self.joints();
             let (low, _) = self.lowest(&joints, &[mid, end, toe]);
             if low < floor {
-                self.reach(root, mid, end, joints[mid], joints[end] + Vec3::Y * (floor - low));
+                let hint = if end > 12 {
+                    joints[mid] + self.rot[root] * Vec3::NEG_Z * 0.18
+                } else {
+                    joints[mid]
+                };
+                self.reach(root, mid, end, hint, joints[end] + Vec3::Y * (floor - low));
             }
         }
     }
@@ -508,7 +513,7 @@ impl ParkourWorld {
     /// releases it smoothly on takeoff without position snaps or forearm flips.
     pub(crate) fn update_ground_hands(&mut self, dt: f32, input: &LimbInput) {
         const GROUND_PALM_H: f32 = 0.036;
-        const MAX_DROP: f32 = 0.125;
+        const MAX_DROP: f32 = 0.115;
         let telem = self.compute_telemetry();
         let wants_plant =
             input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
@@ -528,7 +533,7 @@ impl ParkourWorld {
             && self.ground_hands.iter().all(Option::is_none)
             && self.ground_hand_rot.iter().all(Option::is_none)
         {
-            self.ground_hand_drop = (self.ground_hand_drop - dt * 4.5).max(0.0);
+            self.ground_hand_drop = (self.ground_hand_drop - dt * 1.45).max(0.0);
             self.ground_hand_released = [false; 2];
             return;
         }
@@ -541,7 +546,7 @@ impl ParkourWorld {
         self.ground_hand_drop = 0.0;
         let raw_base = self.bones_without_hands();
         let raw_joints = raw_base.joints();
-        let pushing_off = self.takeoff_drive.remaining > 0.0 && self.takeoff_drive.target_vel[1] > 1.0;
+        let pushing_off = self.takeoff_drive.remaining > 0.0 && self.takeoff_drive.target_vel[1] > 2.5;
         let upright_lunge = telem.feet_grounded && telem.torso_up_dot > 0.35;
         let fallback_dir = Vec3::from_array(self.cartwheel_travel_dir);
         let snap_rising = self.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot > -0.25;
@@ -552,15 +557,42 @@ impl ParkourWorld {
                 && !pushing_off
                 && !upright_lunge
                 && !snap_rising
-                && (self.cartwheel_snapdown_timer <= 0.0 || self.cartwheel_snapdown_timer > 0.25)
+                && (self.cartwheel_snapdown_timer <= 0.0
+                    || self.cartwheel_snapdown_timer > 0.32
+                    || telem.torso_up_dot < -0.55)
                 && !(self.cartwheel_inverted && telem.torso_up_dot > 0.05)
         };
 
         // Compute how much the rendered pelvis must seat down so the glTF arm (0.46 m) matches
-        // the physics arm's floor contact while a hand is bearing weight on the ground.
-        // Never drop pelvis during a safety roll (head must stay safely clear of the concrete!).
+        // the physics arm's floor contact while a hand is bearing weight on the ground, while
+        // strictly preserving head/hair clearance above the concrete floor and easing smoothly
+        // with zero single-frame vertical body jolts!
         let mut target_drop = 0.0_f32;
-        if in_cart_plant && !pushing_off && !snap_rising && telem.torso_up_dot < 0.25 {
+        let min_foot_clear = telem.left_foot_pos[1].min(telem.right_foot_pos[1]) - telem.ground_y;
+        let exit_drop_w = if self.cartwheel_inverted {
+            if telem.feet_grounded {
+                0.0
+            } else {
+                smootherstep((min_foot_clear - 0.14) / 0.34)
+            }
+        } else {
+            1.0
+        };
+        let snap_drop_w = if self.cartwheel_snapdown_timer > 0.0 {
+            smootherstep((-0.15 - telem.torso_up_dot) / 0.50)
+        } else {
+            1.0
+        };
+        let up_drop_w = smootherstep((0.30 - telem.torso_up_dot) / 0.38);
+        let drop_env = if in_cart_plant && !pushing_off {
+            exit_drop_w * snap_drop_w * up_drop_w
+        } else {
+            0.0
+        };
+        let raw_head_floor = self.sample_surface_y(raw_joints[4].x, raw_joints[4].y + 0.35, raw_joints[4].z, 2.0);
+        let raw_head_clear = raw_joints[4].y - raw_head_floor;
+        let head_safe_drop = (raw_head_clear - 0.330).clamp(0.0, MAX_DROP);
+        if drop_env > 1e-3 {
             for (k, (root, mid, end)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
                 let s = raw_joints[root];
                 let w = raw_joints[end];
@@ -571,27 +603,31 @@ impl ParkourWorld {
                 let clear = phys_clear.min(w.y - floor);
                 let locked = self.ground_hands[k].is_some_and(|h| h.planted && !h.lifting);
                 let near_contact =
-                    can_latch && !self.ground_hand_released[k] && clear <= 0.42;
+                    can_latch && !self.ground_hand_released[k] && clear <= 0.36;
                 if locked || near_contact {
                     let target_xz = self.ground_hands[k]
                         .map(|h| Vec3::new(h.at[0], floor + GROUND_PALM_H, h.at[2]))
                         .unwrap_or(Vec3::new(w.x, floor + GROUND_PALM_H, w.z));
                     let horiz = (target_xz.x - s.x).hypot(target_xz.z - s.z);
-                    // Seat pelvis at ~97% of full arm reach so planted elbows keep a slight, natural
-                    // athletic bend (~22-36 deg) instead of locking ramrod-straight or collapsing deep.
-                    let max_vert = ((reach * 0.97).powi(2) - horiz.min(reach * 0.94).powi(2)).max(0.0).sqrt();
-                    let need = (s.y - (floor + GROUND_PALM_H) - max_vert).clamp(0.0, MAX_DROP);
+                    // Stay straight (~99.6% reach) while approaching the floor; once planted,
+                    // seat pelvis to ~95.5% reach so planted elbows take a slight, natural bend.
+                    let (reach_frac, horiz_frac) = if locked { (0.955, 0.925) } else { (0.996, 0.985) };
+                    let max_vert =
+                        ((reach * reach_frac).powi(2) - horiz.min(reach * horiz_frac).powi(2)).max(0.0).sqrt();
+                    let need = (s.y - (floor + GROUND_PALM_H) - max_vert).clamp(0.0, head_safe_drop);
                     let ramp = if locked {
                         1.0
                     } else {
-                        smootherstep((0.42 - clear) / 0.30)
+                        smootherstep((0.36 - clear) / 0.26)
                     };
-                    target_drop = target_drop.max(need * ramp);
+                    target_drop = target_drop.max(need * ramp * drop_env);
                 }
             }
         }
-        let drop_rate = if target_drop > prev_drop { 4.2 } else { 4.5 };
-        self.ground_hand_drop = prev_drop + (target_drop - prev_drop).clamp(-drop_rate * dt, drop_rate * dt);
+        let drop_alpha = 1.0 - (-22.0 * dt).exp();
+        let drop_cap = if target_drop > prev_drop { 2.45 * dt } else { 1.85 * dt };
+        let drop_step = ((target_drop - prev_drop) * drop_alpha).clamp(-drop_cap, drop_cap);
+        self.ground_hand_drop = (prev_drop + drop_step).clamp(0.0, MAX_DROP);
 
         let roll_fwd = Vec3::new(-self.facing_yaw.sin(), 0.0, -self.facing_yaw.cos());
 
@@ -600,25 +636,44 @@ impl ParkourWorld {
         let tdir = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or_zero();
         let tside = Vec3::new(-tdir.z, 0.0, tdir.x);
         // Compute centered landing XZ for a given hand (aligning bend cartwheels front-and-back).
-        let compute_land_xz = |k: usize, w: Vec3, other: Option<crate::physics::GroundHand>| -> Vec3 {
+        // Keep the trailing hand sweeping around the outside of its own side while high so it
+        // never cuts across the chest or head before curving onto the centerline at touchdown.
+        let compute_land_xz = |k: usize, w: Vec3, floor: f32, other: Option<crate::physics::GroundHand>| -> Vec3 {
             let mut land = Vec3::new(w.x, 0.0, w.z);
             if in_cart_plant && self.cartwheel_from_bend && tdir.length_squared() > 0.5 {
                 let is_trailing = (self.cartwheel_roll_sign >= 0.0 && k == 1)
                     || (self.cartwheel_roll_sign < 0.0 && k == 0);
-                let ref_xz = other
-                    .map(|oh| Vec3::new(oh.at[0], 0.0, oh.at[2]))
-                    .unwrap_or(Vec3::new(raw_joints[0].x, 0.0, raw_joints[0].z));
-                let rel = land - ref_xz;
-                let mut along = rel.dot(tdir);
-                if is_trailing && other.is_some() {
-                    // Place trailing hand at least ~1 foot (0.30 m) straight forward of lead hand
-                    along = along.max(0.30);
+                let pel_xz = Vec3::new(raw_joints[0].x, 0.0, raw_joints[0].z);
+                if is_trailing {
+                    // Smoothly blend reference from pelvis-ahead into lead-hand + 0.45 m as the
+                    // lead hand descends and plants (zero single-frame target jump!).
+                    let other_w = other.map_or(0.0, |oh| {
+                        if oh.planted { 1.0 } else { smootherstep(oh.weight) }
+                    });
+                    let base_from_pel = pel_xz + tdir * 0.46;
+                    let target_xz = if let Some(oh) = other {
+                        let oh_xz = Vec3::new(oh.at[0], 0.0, oh.at[2]);
+                        base_from_pel.lerp(oh_xz + tdir * 0.41, other_w)
+                    } else {
+                        base_from_pel
+                    };
+                    let trail_side = if self.cartwheel_roll_sign >= 0.0 { 1.0 } else { -1.0 };
+                    let sweep_out = smootherstep((w.y - floor - 0.26) / 0.26);
+                    let lat_center = trail_side * 0.26 * sweep_out;
+                    let lat_half = 0.03 + 0.02 * sweep_out;
+                    let along = (land - target_xz).dot(tdir).max(0.0);
+                    let lat = (land - target_xz).dot(tside).clamp(lat_center - lat_half, lat_center + lat_half);
+                    land = target_xz + tdir * along + tside * lat;
+                } else {
+                    let rel = land - pel_xz;
+                    let along = rel.dot(tdir);
+                    let lat = rel.dot(tside).clamp(-0.03, 0.03);
+                    land = pel_xz + tdir * along + tside * lat;
                 }
-                let lat = rel.dot(tside).clamp(-0.03, 0.03);
-                land = ref_xz + tdir * along + tside * lat;
             }
             land
         };
+        let cw_back = Vec3::new(self.cartwheel_chest_yaw.sin(), 0.0, self.cartwheel_chest_yaw.cos());
         let compute_fingers = |k: usize, mid: usize| -> Vec3 {
             if in_roll_plant {
                 // Straight-forward symmetric palm-down hand plant!
@@ -629,6 +684,7 @@ impl ParkourWorld {
                     raw_base.rot[mid],
                     raw_base.rot[2],
                     fallback_dir,
+                    Some(cw_back),
                 )
             }
         };
@@ -643,12 +699,11 @@ impl ParkourWorld {
             let phys_clear = phys_pos[1] - floor;
             let vis_clear = w.y - floor;
             let clear = vis_clear.min(phys_clear);
-            let approach_y = w.y.min(phys_pos[1]).max(floor + GROUND_PALM_H);
             let other = self.ground_hands[1 - k];
 
             let clamp_reach = |target: Vec3| -> Vec3 {
                 let to = target - s;
-                let max_r = (reach - 0.008).max(0.05);
+                let max_r = (reach - 0.004).max(0.05);
                 if to.length() > max_r {
                     s + to.normalize() * max_r
                 } else {
@@ -692,16 +747,15 @@ impl ParkourWorld {
                         }
                     } else {
                         let start_approach = can_latch
+                            && self.cartwheel_snapdown_timer <= 0.0
                             && !self.ground_hand_released[k]
-                            && (clear < 0.62 || (self.cartwheel_from_bend && telem.torso_up_dot < 0.65 && clear < 0.85));
+                            && (clear < 0.62 || (self.cartwheel_from_bend && telem.torso_up_dot < 0.65 && clear < 1.05));
                         if start_approach {
-                            let land_xz = compute_land_xz(k, w, other);
-                            let target = clamp_reach(Vec3::new(land_xz.x, approach_y, land_xz.z));
                             let fingers = compute_fingers(k, mid);
                             self.ground_hands[k] = Some(crate::physics::GroundHand {
-                                at: target.to_array(),
+                                at: w.to_array(),
                                 fingers: fingers.to_array(),
-                                weight: 0.0,
+                                weight: if self.cartwheel_from_bend { 0.06 } else { 0.02 },
                                 planted: false,
                                 lifting: false,
                             });
@@ -709,35 +763,54 @@ impl ParkourWorld {
                     }
                 }
                 Some(h) if !h.planted && !h.lifting => {
-                    // Pre-contact approach: smoothly guide the descending hand onto its center-line
-                    // landing spot and down along the physical palm height BEFORE touchdown!
-                    if !can_latch || self.ground_hand_released[k] || clear > 0.92 {
+                    // Pre-contact approach: guide the descending hand onto its center-line landing
+                    // spot at full straight-arm extension so the elbow stays straight until touchdown!
+                    if !can_latch || self.ground_hand_released[k] || clear > 1.15 {
                         h.lifting = true;
                     } else {
-                        // Ramp weight smoothly to 1.0 as the hand descends so by touchdown it is
-                        // already aligned on its landing spot at floor height.
-                        let ramp_hi = if self.cartwheel_from_bend { 0.80 } else { 0.58 };
-                        let desired_w = smootherstep((ramp_hi - clear) / (ramp_hi - 0.16));
-                        let max_step = dt / 0.085;
+                        let ramp_hi = if self.cartwheel_from_bend { 1.00 } else { 0.58 };
+                        let ramp_lo = if self.cartwheel_from_bend { 0.24 } else { 0.15 };
+                        let desired_w = smootherstep((ramp_hi - clear) / (ramp_hi - ramp_lo));
+                        let max_step = if self.cartwheel_from_bend { dt / 0.045 } else { dt / 0.088 };
                         h.weight = (h.weight + (desired_w - h.weight).clamp(-max_step, max_step)).clamp(0.0, 1.0);
 
-                        // Keep the approaching hand slightly clear of the floor until its horizontal
-                        // centering finishes (`weight -> 1.0`) so it sets straight down with zero slide.
-                        let min_approach_y = floor + GROUND_PALM_H + (1.0 - smootherstep(h.weight)) * 0.085;
-                        let land_xz = compute_land_xz(k, w, other);
-                        let raw_target = Vec3::new(land_xz.x, approach_y.max(min_approach_y), land_xz.z);
-                        let target = clamp_reach(raw_target);
+                        let land_xz = compute_land_xz(k, w, floor, other);
+                        let straight_r = (reach - 0.005).max(0.05);
+                        let horiz = (land_xz.x - s.x).hypot(land_xz.z - s.z).min(straight_r);
+                        let y_straight = s.y - (straight_r * straight_r - horiz * horiz).max(0.0).sqrt();
+                        // Keep approaching hand above 0.105 m until centering completes (`h.weight >= 0.76`),
+                        // then set straight down and lock with zero floor slide.
+                        let settle_u = smootherstep((h.weight - 0.72) / 0.14);
+                        let hover = (1.0 - settle_u) * 0.075;
+                        let target_y = y_straight.max(floor + GROUND_PALM_H + hover);
+                        let target = clamp_reach(Vec3::new(land_xz.x, target_y, land_xz.z));
                         let prev_at = Vec3::from_array(h.at);
                         let next_at = if h.weight < 0.02 {
                             target
                         } else {
                             // Track smoothly without single-frame teleports
                             let delta = target - prev_at;
-                            let max_move = 8.0 * dt;
+                            let max_move = if self.cartwheel_from_bend { 9.6 * dt } else { 8.0 * dt };
                             if delta.length() > max_move {
                                 prev_at + delta.normalize() * max_move
                             } else {
                                 prev_at.lerp(target, (dt * 26.0).min(1.0))
+                            }
+                        };
+                        // Prevent smoothing lag from pulling an airborne approaching hand inside
+                        // straight-arm reach (which would prematurely bend the elbow before plant).
+                        let next_at = {
+                            let to = next_at - s;
+                            let d = to.length();
+                            if d > 1e-4 && d < straight_r {
+                                let ext = s + (to / d) * straight_r;
+                                if ext.y >= floor + GROUND_PALM_H + hover {
+                                    ext
+                                } else {
+                                    next_at
+                                }
+                            } else {
+                                next_at
                             }
                         };
                         h.at = next_at.to_array();
@@ -746,17 +819,15 @@ impl ParkourWorld {
                         h.fingers = prev_f.lerp(desired_f, (dt * 18.0).min(1.0)).normalize_or(desired_f).to_array();
 
                         let arrived_y = next_at.y - floor;
-                        if (vis_clear <= 0.13 || phys_clear <= 0.11) && arrived_y <= 0.12 && h.weight >= 0.85 {
-                            // Touchdown: lock stationary on the floor at the arrived landing spot!
-                            let floor_spot = Vec3::new(land_xz.x, floor + GROUND_PALM_H, land_xz.z);
-                            let lock_spot = if (next_at - floor_spot).length() <= 0.08 {
-                                floor_spot
-                            } else {
-                                Vec3::new(next_at.x, floor + GROUND_PALM_H, next_at.z)
-                            };
-                            if (lock_spot - s).length() <= reach + 0.05 {
+                        if (vis_clear <= 0.13 || phys_clear <= 0.115 || arrived_y <= 0.105)
+                            && arrived_y <= 0.115
+                            && h.weight >= 0.76
+                        {
+                            // Touchdown: lock stationary strictly at the arrived XZ spot (zero lateral jump!).
+                            let lock_spot = Vec3::new(next_at.x, floor + GROUND_PALM_H, next_at.z);
+                            if (lock_spot - s).length() <= reach + 0.055 {
                                 h.at = lock_spot.to_array();
-                                h.weight = (h.weight + dt / 0.05).min(1.0);
+                                h.weight = (h.weight + dt / 0.06).min(1.0);
                                 h.planted = true;
                             }
                         }
@@ -772,11 +843,11 @@ impl ParkourWorld {
                     } else if !in_plant {
                         true
                     } else {
-                        let phys_lifted = phys_clear > 0.145 && self.cartwheel_hand_anchor[k].is_none();
+                        let phys_lifted = phys_clear > 0.175 && self.cartwheel_hand_anchor[k].is_none();
                         pushing_off
                             || snap_rising
                             || phys_lifted
-                            || dist > reach + 0.035
+                            || dist > reach + 0.015
                             || (self.cartwheel_inverted && telem.torso_up_dot > 0.10 && vis_clear > 0.13)
                     };
                     if should_lift {
@@ -805,6 +876,7 @@ impl ParkourWorld {
             let target_q = target_pose.rot[end];
             let active = in_plant || self.ground_hands[k].is_some();
             let planted = self.ground_hands[k].is_some_and(|h| h.planted && !h.lifting);
+            let approaching = self.ground_hands[k].is_some_and(|h| !h.lifting);
             match self.ground_hand_rot[k] {
                 None => {
                     if active {
@@ -814,7 +886,13 @@ impl ParkourWorld {
                 Some(prev_arr) => {
                     let prev_q = Quat::from_array(prev_arr).normalize();
                     let gap = prev_q.angle_between(target_q);
-                    let max_rate = if planted { 42.0 } else { 32.0 };
+                    let max_rate = if planted {
+                        36.0
+                    } else if approaching {
+                        28.0
+                    } else {
+                        18.0
+                    };
                     let step = max_rate * dt;
                     let next_q = if gap > step {
                         prev_q.slerp(target_q, step / gap).normalize()
@@ -845,23 +923,59 @@ impl ParkourWorld {
                 continue;
             }
             let mut there = *pose;
-            // Lift vertically off the anchored spot while easing smoothly back to the raw pose
-            // so the hand clears the floor cleanly with zero horizontal takeoff slide and zero snap.
-            let peel_up = if h.lifting && h.planted { (1.0 - u) * 0.28 } else { 0.0 };
+            // Lift vertically off the anchored spot immediately on release before blending back
+            // horizontally so the hand clears concrete cleanly with zero takeoff slide or snap.
+            let peel_up = if h.lifting {
+                (1.0 - h.weight).clamp(0.0, 1.0) * 0.68 + if h.planted { 0.0 } else { 0.08 }
+            } else {
+                0.0
+            };
             let at = Vec3::from_array(h.at) + Vec3::Y * peel_up;
             let fingers = Vec3::from_array(h.fingers);
-            // Stable chest-frame posterior-lateral elbow hint so elbows never flip across the arm
-            // axis (and flare cleanly outside shoulder width during a Parkour Safety Roll).
-            let elbow_local = if self.parkour_roll_timer > 0.0 {
-                Vec3::new(if k == 0 { -0.72 } else { 0.72 }, 0.0, 0.80)
+            let (elbow_dir, target_at) = if self.parkour_roll_timer > 0.0 {
+                // Flare elbows cleanly outside shoulder width during a Parkour Safety Roll.
+                let elbow_local = Vec3::new(if k == 0 { -0.72 } else { 0.72 }, 0.0, 0.80);
+                ((pose.rot[2] * elbow_local).normalize_or(Vec3::Z), at)
             } else {
-                Vec3::new(if k == 0 { -0.35 } else { 0.35 }, 0.0, 0.90)
+                // Stable chest-frame anterior-inferior-lateral elbow hint (-Z = chest front, -Y = hips,
+                // +/-X = outward): never collinear with the reaching arm during bending entry, and
+                // projects cleanly onto forward-outward (-Z, +/-X) during overhead handstand. While the
+                // trailing arm of a bend-entry cartwheel is still high, smoothly bias the elbow hint
+                // outward so it arcs around the trailing side instead of crossing the chest/head.
+                let is_trailing = self.cartwheel_from_bend
+                    && ((self.cartwheel_roll_sign >= 0.0 && k == 1)
+                        || (self.cartwheel_roll_sign < 0.0 && k == 0));
+                let base_hint = Vec3::new(if k == 0 { -0.52 } else { 0.52 }, -0.52, -0.76);
+                let local_hint = if is_trailing && !h.planted && !h.lifting {
+                    let floor = self.sample_surface_y(at.x, at.y + 0.35, at.z, 2.0);
+                    let out_u = smootherstep((at.y - floor - 0.16) / 0.34);
+                    let out_hint = Vec3::new(if k == 0 { -0.88 } else { 0.88 }, -0.18, -0.44);
+                    base_hint.lerp(out_hint, out_u)
+                } else {
+                    base_hint
+                };
+                let elbow_dir = (pose.rot[2] * local_hint).normalize_or(Vec3::NEG_Z);
+                let reach = (j[mid] - j[root]).length() + (j[end] - j[mid]).length();
+                let target_at = if !h.planted && !h.lifting {
+                    let raw_blend = j[end].lerp(at, u);
+                    let to = raw_blend - j[root];
+                    let d = to.length();
+                    let straight_r = (reach - 0.002).max(0.05);
+                    if d > 1e-4 && d < straight_r {
+                        let ext = j[root] + (to / d) * straight_r;
+                        if ext.y >= 0.04 { ext } else { raw_blend }
+                    } else {
+                        raw_blend
+                    }
+                } else {
+                    at
+                };
+                (elbow_dir, target_at)
             };
-            let elbow_dir = (pose.rot[2] * elbow_local).normalize_or(Vec3::Z);
-            let hint = (j[root] + at) * 0.5 + elbow_dir * 0.35;
-            there.reach(root, mid, end, hint, at);
+            let hint = (j[root] + target_at) * 0.5 + elbow_dir * 0.35;
+            there.reach(root, mid, end, hint, target_at);
             let flat_hand = crate::character::palm_orientation(k, Vec3::NEG_Y, fingers);
-            there.rot[mid] = crate::character::pronate_forearm(there.rot[mid], flat_hand, 0.85);
+            there.rot[mid] = crate::character::pronate_forearm(there.rot[mid], flat_hand, 0.85 * u);
             there.rot[end] = flat_hand;
             for b in [root, mid, end] {
                 pose.rot[b] = pose.rot[b].slerp(there.rot[b], u).normalize();
@@ -917,21 +1031,46 @@ impl ParkourWorld {
         pose
     }
 
+    /// Updates per-leg smoothed sole-floor lift so `stand_on_the_soles` keeps landing soles above
+    /// concrete without single-frame straight<->bent knee snaps in slow motion.
+    pub(crate) fn update_sole_lifts(&mut self, dt: f32) {
+        let hold = self.sole_hold();
+        if hold <= 0.0 || matches!(self.fall.phase, FallPhase::Bracing | FallPhase::Limp) {
+            let decay = 2.0 * dt;
+            for l in &mut self.sole_lift {
+                *l = (*l - decay).max(0.0);
+            }
+            return;
+        }
+        let prev = self.sole_lift;
+        self.sole_lift = [0.0; 2];
+        let base = self.bones_without_hands();
+        let joints = base.joints();
+        let mut next = [0.0_f32; 2];
+        for (k, (root, _mid, end)) in LIMBS.into_iter().filter(|l| l.2 > 12).enumerate() {
+            let (low, at) = base.lowest(&joints, &[end, end + 1]);
+            let floor = self.sample_surface_y(at.x, joints[root].y, at.z, 6.0) - SKIN_GIVE;
+            let want = if low < floor { ((floor - low) * hold).min(0.28) } else { 0.0 };
+            let rate = if want > prev[k] { 2.2 } else { 1.6 };
+            next[k] = prev[k] + (want - prev[k]).clamp(-rate * dt, rate * dt);
+        }
+        self.sole_lift = next;
+    }
+
     /// The simulated legs end in a rounded tip without a foot. Where a deep crouch needs more bend
     /// than an ankle has, the heel of the visible foot comes up and the ball stays on the floor; and
     /// legs that are placed by posture bend as far as the hips are still low after a landing.
     fn stand_on_the_soles(&self, pose: &mut BonePose) {
-        let hold = self.sole_hold();
-        if hold <= 0.0 {
-            return;
-        }
-        for (root, mid, end) in LIMBS.into_iter().filter(|l| l.2 > 12) {
-            let joints = pose.joints();
-            let (low, at) = pose.lowest(&joints, &[end, end + 1]);
-            let floor = self.sample_surface_y(at.x, joints[root].y, at.z, 6.0) - SKIN_GIVE;
-            if low < floor {
-                pose.reach(root, mid, end, joints[mid], joints[end] + Vec3::Y * ((floor - low) * hold));
+        for (k, (root, mid, end)) in LIMBS.into_iter().filter(|l| l.2 > 12).enumerate() {
+            let lift = self.sole_lift[k];
+            if lift <= 1e-4 {
+                continue;
             }
+            let joints = pose.joints();
+            // Always bias the knee hint in the thigh's anatomical forward direction (-Z) so a
+            // straight landing leg never hits a collinear singularity or flips sideways/backward.
+            let hint = joints[mid] + pose.rot[root] * Vec3::NEG_Z * 0.18;
+            pose.reach(root, mid, end, hint, joints[end] + Vec3::Y * lift);
         }
     }
 

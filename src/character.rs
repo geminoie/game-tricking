@@ -496,22 +496,48 @@ pub(crate) fn pronate_forearm(q_farm: Quat, q_hand: Quat, share: f32) -> Quat {
 }
 
 /// Natural horizontal finger direction on the ground for a planting hand (`side`: 0 = left, 1 = right).
-/// Uses the chest's horizontal normal smoothly blended with the travel fallback so fingers never
-/// flip discontinuously across a vertical pole as the arm sweeps down into a cartwheel or handstand.
-pub(crate) fn ground_hand_fingers(side: usize, _q_farm: Quat, q_torso: Quat, fallback_dir: Vec3) -> Vec3 {
-    let fb = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or(Vec3::NEG_Z);
-    let cf = q_torso * Vec3::NEG_Z;
-    let chest_h = Vec3::new(cf.x, 0.0, cf.z);
-    let len = chest_h.length();
-    let w_chest = crate::get_up::smootherstep((len - 0.15) / 0.45);
-    let dir = if len > 1e-4 {
-        let ch = chest_h / len;
-        let blended = ch * w_chest + fb * (1.0 - w_chest);
-        blended.try_normalize().unwrap_or(ch)
+/// During cartwheels, fingers point away from the forward-bending elbow (`-chest_fwd`) while the
+/// palm stays flat on the floor (anatomical dorsal wrist extension). During speed vaults, fingers
+/// point forward along `+chest_fwd` / `fallback_dir`.
+pub(crate) fn ground_hand_fingers(
+    side: usize,
+    _q_farm: Quat,
+    q_torso: Quat,
+    fallback_dir: Vec3,
+    cartwheel_fingers: Option<Vec3>,
+) -> Vec3 {
+    let dir = if let Some(cw_back) = cartwheel_fingers {
+        let fb = Vec3::new(cw_back.x, 0.0, cw_back.z).normalize_or(Vec3::X);
+        // Back of chest (`+Z` in torso local space) points opposite to `+chest_fwd` (the elbow bend direction).
+        let cb = q_torso * Vec3::Z;
+        let back_h = Vec3::new(cb.x, 0.0, cb.z);
+        let len = back_h.length();
+        // When torso hasn't turned sideways yet (e.g. bend cartwheel before 2nd hand plants),
+        // `back_h` is roughly orthogonal to `fb`; favor `fb` so planted palms don't twist once torso turns.
+        let align = if len > 1e-4 { (back_h / len).dot(fb).clamp(0.0, 1.0) } else { 0.0 };
+        let w_back = crate::get_up::smootherstep((len - 0.15) / 0.45) * align;
+        if len > 1e-4 {
+            let bh = back_h / len;
+            let blended = bh * w_back + fb * (1.0 - w_back);
+            blended.try_normalize().unwrap_or(fb)
+        } else {
+            fb
+        }
     } else {
-        fb
+        let fb = Vec3::new(fallback_dir.x, 0.0, fallback_dir.z).normalize_or(Vec3::NEG_Z);
+        let cf = q_torso * Vec3::NEG_Z;
+        let chest_h = Vec3::new(cf.x, 0.0, cf.z);
+        let len = chest_h.length();
+        let w_chest = crate::get_up::smootherstep((len - 0.15) / 0.45);
+        if len > 1e-4 {
+            let ch = chest_h / len;
+            let blended = ch * w_chest + fb * (1.0 - w_chest);
+            blended.try_normalize().unwrap_or(ch)
+        } else {
+            fb
+        }
     };
-    // Subtle natural outward finger splay (~14 deg away from midline)
+    // Subtle natural outward finger splay (~14 deg toward each hand's pinky side)
     let splay = if side == 0 { 0.24_f32 } else { -0.24_f32 };
     (Quat::from_rotation_y(splay) * dir).normalize()
 }
@@ -670,20 +696,40 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let q_chest_phys = (q_torso * chest_extra).normalize();
 
     // Split Torso->Head smoothly: 40% cervical Neck curvature, 60% Head!
-    // During an inverted cartwheel, add gentle upper-cervical look-down so the eyes clearly watch
-    // the floor between the hands; during a safety roll, tuck chin deeply onto the chest.
-    let cart_look_w = if world.cartwheel_active && telem.fall_phase == FallPhase::None {
-        crate::get_up::smootherstep((0.30 - telem.torso_up_dot) / 0.95)
+    // During cartwheel handstand and snap-down, orient neck & head smoothly toward the ground
+    // (world -Y) within anatomical limits so the athlete spots the floor between the hands at
+    // mid-cartwheel and keeps watching the ground as the torso bends into snap-down; during a
+    // safety roll, tuck chin deeply onto the chest.
+    let cart_look_w = if (world.cartwheel_active || world.cartwheel_snapdown_timer > 0.0)
+        && telem.fall_phase == FallPhase::None
+    {
+        crate::get_up::smootherstep((0.75 - telem.torso_up_dot) / 0.50)
     } else {
         0.0
     };
     let head_rel = (q_torso.inverse() * q_head).normalize();
-    let look_extra = Quat::from_rotation_x(0.42 * cart_look_w - 0.62 * roll_tuck_w);
-    let q_neck_phys = (q_chest_phys
+    let base_neck = (q_chest_phys
         * Quat::IDENTITY.slerp(head_rel, 0.40)
-        * Quat::from_rotation_x(0.18 * cart_look_w - 0.34 * roll_tuck_w))
+        * Quat::from_rotation_x(-0.34 * roll_tuck_w))
     .normalize();
-    let q_head_phys = (q_head * look_extra).normalize();
+    let base_head = (q_head * Quat::from_rotation_x(-0.62 * roll_tuck_w)).normalize();
+    let (q_neck_phys, q_head_phys) = if cart_look_w > 0.001 {
+        let down_local = (q_chest_phys.inverse() * Vec3::NEG_Y).normalize_or(Vec3::NEG_Z);
+        let fwd = (-down_local.z).max(0.28);
+        let want_pitch = down_local.y.atan2(fwd).clamp(-0.68, 0.98);
+        let want_yaw = (-down_local.x).atan2(fwd).clamp(-0.92, 0.92);
+        let target_neck = (q_chest_phys
+            * Quat::from_euler(EulerRot::YXZ, want_yaw * 0.40, want_pitch * 0.40, 0.0))
+        .normalize();
+        let target_head =
+            (q_chest_phys * Quat::from_euler(EulerRot::YXZ, want_yaw, want_pitch, 0.0)).normalize();
+        (
+            base_neck.slerp(target_neck, cart_look_w).normalize(),
+            base_head.slerp(target_head, cart_look_w).normalize(),
+        )
+    } else {
+        (base_neck, base_head)
+    };
 
     // -------------------------------------------------------------------------
     // 2. CLAVICLES (Dynamic shoulder elevation on jumps/overhead + protraction on wraps/sprints!)
@@ -703,6 +749,27 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
         (q_chest_phys * Quat::from_euler(EulerRot::XYZ, 0.0, -l_protract, -l_elev)).normalize();
     let q_rclav_phys =
         (q_chest_phys * Quat::from_euler(EulerRot::XYZ, 0.0, r_protract, r_elev)).normalize();
+
+    // Keep unplanted cartwheel arms reaching straight toward the floor before touchdown
+    // (dampening high-speed inertial whip lag without restricting natural bend once planted).
+    if world.cartwheel_active && telem.fall_phase == FallPhase::None && !telem.wall_contact {
+        let inv_reach = crate::get_up::smootherstep((0.55 - telem.torso_up_dot) / 0.55);
+        for (side, pos, uarm, farm) in [
+            (0usize, telem.left_hand_pos, q_luarm, &mut q_lfarm),
+            (1usize, telem.right_hand_pos, q_ruarm, &mut q_rfarm),
+        ] {
+            let planted = world.ground_hands[side].is_some_and(|h| h.planted);
+            if !world.ground_hand_released[side] && !planted {
+                let gy = world.sample_surface_y(pos[0], pos[1] + 0.35, pos[2], 2.0);
+                let hy = pos[1] - gy;
+                let air_w = crate::get_up::smootherstep((hy - 0.14) / 0.14);
+                let straight_w = inv_reach * air_w * 0.85;
+                if straight_w > 0.01 {
+                    *farm = farm.slerp(uarm, straight_w).normalize();
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // 3. WRISTS & HANDS (Flat palm contact on floor/crates/walls + sprint trailing follow-through!)
@@ -739,19 +806,38 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
         && (hand_plant_pose
             || world.cartwheel_active
             || world.ground_hands.iter().any(Option::is_some)
-            || (world.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot < 0.0)
+            || world.cartwheel_snapdown_timer > 0.0
             || telem.in_speed_vault);
     if planting_ground {
         let fallback = Vec3::from_array(world.cartwheel_travel_dir);
+        let cw_fingers = (!telem.in_speed_vault).then(|| {
+            Vec3::new(world.cartwheel_chest_yaw.sin(), 0.0, world.cartwheel_chest_yaw.cos())
+        });
+        let snap_fade = if world.cartwheel_snapdown_timer > 0.0 {
+            crate::get_up::smootherstep((0.30 - telem.torso_up_dot) / 0.55)
+        } else {
+            1.0
+        };
         for (side, pos, farm, hand, wrist_x) in [
             (0usize, telem.left_hand_pos, &mut q_lfarm, &mut q_lhand_phys, l_wrist_x),
             (1usize, telem.right_hand_pos, &mut q_rfarm, &mut q_rhand_phys, r_wrist_x),
         ] {
             let gy = world.sample_surface_y(pos[0], pos[1] + 0.35, pos[2], 2.0);
             let hy = pos[1] - gy;
-            let plant_w = crate::get_up::smootherstep((0.88 - hy) / 0.68);
+            let release_fade = if let Some(h) = world.ground_hands[side] {
+                if h.lifting {
+                    crate::get_up::smootherstep(h.weight)
+                } else {
+                    1.0
+                }
+            } else if world.ground_hand_released[side] {
+                0.0
+            } else {
+                1.0
+            };
+            let plant_w = crate::get_up::smootherstep((0.92 - hy) / 0.72) * snap_fade * release_fade;
             if plant_w > 0.01 {
-                let fingers = ground_hand_fingers(side, *farm, q_torso, fallback);
+                let fingers = ground_hand_fingers(side, *farm, q_torso, fallback, cw_fingers);
                 let flat_hand = palm_orientation(side, Vec3::NEG_Y, fingers);
                 *farm = pronate_forearm(*farm, flat_hand, plant_w * 0.85);
                 let base_hand = (*farm * Quat::from_rotation_x(wrist_x)).normalize();
@@ -765,11 +851,14 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     // -------------------------------------------------------------------------
     let foot_articulation = |phase: f32, shin_q: Quat, sole_y: f32| -> (Quat, Quat) {
         // Soles turn flat to the ground they reach for or land on, as far as ankles go.
+        // Guard against atan2 pole flips whenever the shin is horizontal or inverted!
+        let shin_up_y = (shin_q * Vec3::Y).y;
         let flat = || {
-            let ankle = (shin_q * Vec3::Z).y.atan2((shin_q * Vec3::Y).y).clamp(-0.75, 0.60);
+            let ankle = (shin_q * Vec3::Z).y.atan2(shin_up_y.max(0.05)).clamp(-0.75, 0.60);
             (shin_q * Quat::from_rotation_x(ankle)).normalize()
         };
-        let landing = world.sole_flatness(sole_y - telem.ground_y);
+        let shin_upright_w = crate::get_up::smootherstep((shin_up_y - 0.05) / 0.75);
+        let landing = world.sole_flatness(sole_y - telem.ground_y) * shin_upright_w;
         let settle = |(fq, tq): (Quat, Quat)| {
             if landing <= 0.0 {
                 return (fq, tq);
@@ -786,15 +875,15 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
             let fq = flat();
             return (fq, fq);
         }
-        if !telem.feet_grounded {
-            // Sleek athletic pointed toes in mid-air tricks & jumps (Rooftops & Alleys style!)
-            let is_trick = telem.angular_speed > 2.2 || telem.torso_up_dot < 0.70;
-            let ankle_x = if is_trick { -0.58 } else { -0.26 };
-            let toe_x = if is_trick { -0.24 } else { -0.08 };
-            let fq = (shin_q * Quat::from_rotation_x(ankle_x)).normalize();
-            let tq = (fq * Quat::from_rotation_x(toe_x)).normalize();
-            return settle((fq, tq));
-        }
+
+        // Smooth per-foot airborne vs grounded blend: each foot transitions seamlessly between
+        // grounded 4-phase gait and sleek pointed mid-air trick toes based on its own floor
+        // clearance and body orientation, with zero single-frame snaps on takeoff or landing!
+        let air_clear = crate::get_up::smootherstep((sole_y - telem.ground_y - 0.04) / 0.30);
+        let trick_w = crate::get_up::smootherstep((telem.angular_speed - 1.8) / 1.4)
+            .max(crate::get_up::smootherstep((0.78 - telem.torso_up_dot) / 0.30));
+        let air_ankle = (-0.26 - 0.32 * trick_w) * air_clear;
+        let air_toe = (-0.08 - 0.16 * trick_w) * air_clear;
 
         // Grounded: true 4-phase human gait (Swing recovery -> Heel-strike -> Flat mid-stance -> Toe-off!)
         let s = phase.sin(); // +1 = front foot strike, -1 = trailing toe-off
@@ -815,8 +904,12 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
         // Landing shock absorption, counter-movement & grounded tuck: dorsiflex ankles so sneakers stay flat!
         let crouch_eff = crouch.max(world.ground_tuck.clamp(0.0, 1.0));
         let crouch_dorsi = 0.34 * crouch_eff;
-        let ankle_x = (gait_ankle * (1.0 - crouch_eff) + crouch_dorsi).clamp(-0.55, 0.46);
-        let toe_x = (gait_toe * (1.0 - crouch_eff)).clamp(-0.20, 0.52);
+        let upright_g = crate::get_up::smootherstep((telem.torso_up_dot - 0.45) / 0.35);
+        let grounded_ankle = ((gait_ankle * (1.0 - crouch_eff) + crouch_dorsi) * upright_g).clamp(-0.55, 0.46);
+        let grounded_toe = (gait_toe * (1.0 - crouch_eff) * upright_g).clamp(-0.20, 0.52);
+
+        let ankle_x = grounded_ankle * (1.0 - air_clear) + air_ankle * air_clear;
+        let toe_x = grounded_toe * (1.0 - air_clear) + air_toe * air_clear;
 
         let fq = (shin_q * Quat::from_rotation_x(ankle_x)).normalize();
         let tq = (fq * Quat::from_rotation_x(toe_x)).normalize();
