@@ -287,8 +287,8 @@ pub struct Recovery {
     upright: f32,
     /// How far out of balance the body is, smoothed, for the arms.
     trouble: f32,
-    /// Velocity, angular momentum, and the force and torque of the legs in the last substep.
-    last: Option<(V, V, V, V)>,
+    /// Velocity, angular momentum, force, torque, and substep dt of the last substep.
+    last: Option<(V, V, V, V, f32)>,
     /// Smoothed force and torque of the solver's own floor contacts.
     contact: (V, V),
     /// Largest upward force of the ground so far (N), for reports and tests.
@@ -592,13 +592,14 @@ impl ParkourWorld {
     fn measure_contact(&mut self, m: &Motion, mass: f32, dt: f32) -> (V, V) {
         let spin = self.compute_angular_momentum_com();
         let r = &mut self.recovery;
-        if let Some((vel, l, push, twist)) = r.last {
-            let force = (m.vel - vel) * (mass / dt) - self.gravity * mass - push;
-            let torque = (spin - l) / dt - twist;
+        if let Some((vel, l, push, twist, prev_dt)) = r.last {
+            let step_dt = prev_dt.max(1e-4);
+            let force = (m.vel - vel) * (mass / step_dt) - self.gravity * mass - push;
+            let torque = (spin - l) / step_dt - twist;
             r.contact.0 += (force.cap_magnitude(2.0 * LEGS_FORCE) - r.contact.0) * 0.4;
             r.contact.1 += (torque.cap_magnitude(LEGS_FORCE) - r.contact.1) * 0.4;
         }
-        r.last = Some((m.vel, spin, Vector::zeros(), Vector::zeros()));
+        r.last = Some((m.vel, spin, Vector::zeros(), Vector::zeros(), dt));
         r.contact
     }
 
@@ -614,7 +615,20 @@ impl ParkourWorld {
                 return (time > 0.8).then_some(false);
             }
             self.recovery.landed = true;
-            self.recovery.top_speed = flat(m.vel).norm().max(CATCH_UP_SPEED);
+            // Arresting a flip's angular momentum L through the soles at lever h transfers
+            // horizontal velocity (Y x L) / (m * h); give trick landings headroom to finish arrest.
+            let flip_runout = if (self.trick_flight || self.trick_landing > 0.05)
+                && !self.collisions.thrown
+                && !self.collisions.tripped()
+            {
+                let l = self.compute_angular_momentum_com();
+                let h = (m.com.y - m.floor).clamp(0.5, 1.1);
+                let dv = vector![l.z, 0.0, -l.x] / (self.rig_mass() * h) * 0.5;
+                (flat(m.vel) + dv).norm()
+            } else {
+                0.0
+            };
+            self.recovery.top_speed = flat(m.vel).norm().max(flip_runout).max(CATCH_UP_SPEED);
             if !self.collisions.thrown && judge_landing(&self.touchdown()) == Landing::Lost {
                 return Some(false);
             }
@@ -885,7 +899,12 @@ impl ParkourWorld {
                 // Upright again, the legs brake the drift.
                 let tipping = (m.up.y.clamp(-1.0, 1.0).acos() / UPRIGHT_LEAN).max(m.spin.norm() / UPRIGHT_SPIN);
                 let righting = RIGHTING_SHARE - BRAKE_UPRIGHT * smooth(1.0 - tipping);
-                let (force, torque) = ground_reaction(cop - m.com, push, torque, brake, righting, m.vel, self.recovery.top_speed);
+                let trick_step = self.recovery.steps > 0
+                    && (self.trick_flight || self.trick_landing > 0.05)
+                    && !self.collisions.thrown
+                    && !self.collisions.tripped();
+                let step_top = self.recovery.top_speed + if trick_step { 0.5 } else { 0.0 };
+                let (force, torque) = ground_reaction(cop - m.com, push, torque, brake, righting, m.vel, step_top);
                 let slower = self.no_faster_than_knocked(force, m.vel);
                 let torque = torque + (cop - m.com).cross(&(slower - force));
                 let force = slower;

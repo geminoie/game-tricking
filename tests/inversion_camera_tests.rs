@@ -160,3 +160,32 @@ fn switching_it_off_upside_down_brings_the_camera_upright() {
     }
     assert!(camera.update(DT, Vec3::NEG_Y, VIEW, false).y > 0.99);
 }
+
+#[test]
+fn corkscrew_slowmo_landing_never_triggers_a_second_inversion() {
+    let case = INVERSION_CASES
+        .iter()
+        .find(|c| c.name == "corkscrew")
+        .expect("corkscrew inversion case");
+    let mut bad = Vec::new();
+    for fps in [54.0_f32, 56.0, 58.0, 59.0, 59.5, 60.0, 60.5, 61.0, 62.0, 64.0, 66.0] {
+        let track = watch(case, 100.0, 1.0 / fps);
+        let ok = (track.end().abs() - 360.0).abs() < 1.0
+            && track.reversals() == 0
+            && track.fastest(1.0 / fps) <= FASTEST;
+        if !ok {
+            bad.push(format!(
+                "{fps} fps: turned {:+.0} deg, {} reversals, fastest {:.0} deg/s",
+                track.end(),
+                track.reversals(),
+                track.fastest(1.0 / fps),
+            ));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "slow-motion corkscrew must land cleanly across nearby framerates:\n{}",
+        bad.join("\n")
+    );
+}
+
