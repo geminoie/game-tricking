@@ -1801,9 +1801,9 @@ impl ParkourWorld {
         let speed_vault = self.vault.shape();
         let parkour_roll_phase = self.parkour_roll_progress();
         let parkour_roll = if self.parkour_roll_timer > 0.0 {
-            // Immediately full tuck/hand-plant from frame 1 (no straight-leg entry!), easing smoothly
-            // back into sprint stride during the final 26% spring-out.
-            let fade = ((parkour_roll_phase - 0.74) / 0.26).clamp(0.0, 1.0);
+            // Immediately full tuck/hand-plant from frame 1 through the arms-by-ears finish,
+            // easing smoothly back into locomotion only over the final 12%.
+            let fade = ((parkour_roll_phase - 0.88) / 0.12).clamp(0.0, 1.0);
             1.0 - fade * fade * (3.0 - 2.0 * fade)
         } else {
             0.0
@@ -2136,8 +2136,13 @@ impl ParkourWorld {
                 78.0 * g.sqrt()
             };
             let (sp_stiff, sp_damp) = if self.vault.is_airborne() { (crate::vault::SPINE_HOLDS, 2.0 * crate::vault::SPINE_HOLDS.sqrt()) } else { (sp_stiff, sp_damp) };
+            let (sp_y_stiff, sp_y_damp) = if self.parkour_roll_timer > 0.0 {
+                (2400.0, 96.0)
+            } else {
+                (800.0, 62.0)
+            };
             j.data.set_motor_position(JointAxis::AngX, t[0], sp_stiff, sp_damp);
-            j.data.set_motor_position(JointAxis::AngY, t[1], 800.0, 62.0);
+            j.data.set_motor_position(JointAxis::AngY, t[1], sp_y_stiff, sp_y_damp);
             j.data.set_motor_position(JointAxis::AngZ, t[2], sp_stiff, sp_damp);
         }
 
@@ -2167,7 +2172,7 @@ impl ParkourWorld {
                 (36.0 + 30.0 * self.subconscious.head) * g.sqrt()
             };
             let (neck_y_stiff, neck_y_damp) = if self.parkour_roll_timer > 0.0 {
-                (900.0, 66.0)
+                (2400.0, 96.0)
             } else {
                 (750.0, 58.0)
             };
@@ -3159,9 +3164,9 @@ impl ParkourWorld {
             }
         }
 
-        // 4c. Parkour Safety Shoulder Roll Momentum Flow (wall-safe 360-deg diagonal right-shoulder roll -> upright sprint!)
+        // 4c. Parkour Forward Safety Roll Momentum Flow (straight-forward, hand-supported, no-slip 360° roll -> upright run!)
         if self.parkour_roll_timer > 0.0 {
-            let roll_speed = self.parkour_roll_speed.clamp(2.2, 5.8);
+            let roll_speed = self.parkour_roll_speed.clamp(3.6, 5.2);
             let mut desired_roll_vel = heading_fwd * roll_speed;
             let mut roll_blocked = false;
             if telem.wall_contact && wall_n.norm_squared() > 0.5 {
@@ -3178,71 +3183,97 @@ impl ParkourWorld {
                 self.parkour_roll_timer = self.parkour_roll_timer.min(0.12);
             }
 
+            let (_, roll_com_v) = self.compute_com_state();
             let vel_err = vector![
-                desired_roll_vel.x - pelvis_linvel.x,
+                desired_roll_vel.x - roll_com_v.x,
                 0.0,
-                desired_roll_vel.z - pelvis_linvel.z
+                desired_roll_vel.z - roll_com_v.z
             ];
             let fwd_push = vector![
-                (vel_err.x * 195.0).clamp(-300.0, 380.0),
+                (vel_err.x * 260.0).clamp(-380.0, 440.0),
                 0.0,
-                (vel_err.z * 195.0).clamp(-300.0, 380.0)
+                (vel_err.z * 260.0).clamp(-380.0, 440.0)
             ];
             let pelvis_h_above = pelvis_iso.translation.vector.y - telem.ground_y;
             let avg_vy = pelvis_linvel.y * 0.6 + torso_linvel.y * 0.4;
-            // Diagonal right-shoulder roll axis: right shoulder leads down to the ground while
-            // chin tucks left away from the floor.
-            let roll_axis = (heading_right * (-1.0) + heading_fwd * 0.26).normalize();
+            // Pure straight-forward pitch roll axis (zero diagonal twist!) so torso & head stay facing
+            // straight forward from beginning through exit!
+            let roll_axis = -heading_right;
             let local_up = pelvis_iso.rotation * Vector::y();
+            let pelvis_right = pelvis_iso.rotation * Vector::x();
+            let torso_right = torso_iso.rotation * Vector::x();
+            let torso_angvel = *self.rigid_body_set[torso_h].angvel();
             let cur_w = pelvis_angvel.dot(&roll_axis);
-            // Keep rolling until the trunk has cleared inversion and come back near upright.
-            let needs_roll_completion =
-                !roll_blocked && (local_up.y < 0.45 || (local_up.y < 0.72 && local_up.dot(&heading_fwd) < -0.45));
 
-            if parkour_roll_phase < 0.68 || needs_roll_completion {
-                // Closed-loop diagonal forward shoulder roll (~20 rad/s completes full 360 deg cleanly!)
-                let desired_w = if parkour_roll_phase < 0.18 {
-                    18.5_f32
-                } else if parkour_roll_phase < 0.68 {
-                    20.2_f32
+            // Active straight-forward yaw & lateral-roll alignment keeps torso facing straight forward
+            // throughout the entire 360° roll (zero drifting or turning to the left!).
+            let align_p = pelvis_right.cross(&heading_right) * 440.0;
+            let align_t = torso_right.cross(&heading_right) * 360.0;
+            let w_off_p = pelvis_angvel - roll_axis * cur_w;
+            let w_off_t = torso_angvel - roll_axis * torso_angvel.dot(&roll_axis);
+
+            // Keep rolling until the trunk has cleared inversion and come back near upright,
+            // and stop forward roll torque as soon as a full 360° completes so it never over-rotates!
+            let finished_360 = parkour_roll_phase > 0.42
+                && local_up.y > 0.72
+                && local_up.dot(&heading_fwd) >= -0.25;
+            let needs_roll_completion = !roll_blocked
+                && (local_up.y < 0.45 || (local_up.y < 0.72 && local_up.dot(&heading_fwd) < -0.45));
+
+            if (parkour_roll_phase < 0.70 && !finished_360) || needs_roll_completion {
+                // Smooth, natural ~0.80 s forward roll: spin rate matched to forward COM travel
+                // (v ≈ ω * R with R ≈ 0.44 m) so the roll covers ground cleanly without slipping!
+                let base_w = (roll_speed / 0.44).clamp(8.6, 11.4);
+                let desired_w = if parkour_roll_phase < 0.16 {
+                    base_w * 0.96
+                } else if parkour_roll_phase < 0.66 {
+                    base_w * 1.04
                 } else {
-                    14.5_f32
+                    9.5_f32
                 };
-                let roll_tq = roll_axis * ((desired_w - cur_w) * 215.0).clamp(-680.0, 680.0);
-                // Smoothly cushion downward impact via feet -> hands -> shoulder close to the ground,
-                // keeping the tucked head clear of the floor while never floating off the concrete.
-                let base_h = if parkour_roll_phase < 0.22 {
-                    0.70 - 0.04 * (parkour_roll_phase / 0.22)
-                } else if parkour_roll_phase < 0.68 {
-                    0.66_f32
+                let roll_tq = roll_axis * ((desired_w - cur_w) * 215.0).clamp(-560.0, 560.0);
+                // Height profile of a real hand-supported forward roll:
+                // 1. Entry & inverted hand-plant (u < 0.34): pelvis ~0.86-0.93 m over somewhat-bent
+                //    planted hands so shoulders stay high and the tucked head stays ~28-30 cm clear.
+                // 2. Back roll (0.34..0.54): hands release and hips dip smoothly to ~0.58 m as the
+                //    rounded back rolls forward across the ground.
+                // 3. Roll-up onto feet (0.54..0.72): hips rise smoothly 0.58 -> 0.80 m onto planted feet.
+                let torso_inv = (-torso_up_w.y).clamp(0.0, 1.0);
+                let base_h = if parkour_roll_phase < 0.34 {
+                    0.85 + 0.08 * torso_inv
+                } else if parkour_roll_phase < 0.54 {
+                    let t = ((parkour_roll_phase - 0.34) / 0.20).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    0.85 * (1.0 - s) + 0.58 * s
+                } else if parkour_roll_phase < 0.72 {
+                    let t = ((parkour_roll_phase - 0.54) / 0.18).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    0.58 * (1.0 - s) + 0.80 * s
                 } else {
-                    0.66 + 0.24 * local_up.y.clamp(0.0, 1.0)
+                    0.74 + 0.18 * local_up.y.clamp(0.0, 1.0)
                 };
                 let head_clear = telem.head_pos[1] - telem.ground_y;
-                // Hands & shoulders take load if the head gets below 0.38 m, damped through the
-                // single vertical PD so the body never bounces off the floor.
-                let head_lift = if parkour_roll_phase < 0.55 {
-                    (0.38 - head_clear).clamp(0.0, 0.16)
+                let head_lift = if parkour_roll_phase < 0.46 && torso_up_w.y < -0.25 {
+                    (0.44 - head_clear).clamp(0.0, 0.20)
                 } else {
                     0.0
                 };
                 let target_h = base_h + head_lift;
-                let vy_damp = if avg_vy < 0.0 { -avg_vy * 860.0 } else { -avg_vy * 760.0 };
+                let vy_damp = if avg_vy < 0.0 { -avg_vy * 960.0 } else { -avg_vy * 780.0 };
                 let roll_sup =
-                    (875.0 + (target_h - pelvis_h_above) * 2300.0 + vy_damp).clamp(0.0, 2750.0);
-                let tor_share = if head_lift > 0.01 { 0.58 } else { 0.44 };
+                    (875.0 + (target_h - pelvis_h_above) * 2900.0 + vy_damp).clamp(0.0, 3800.0);
+                let tor_share = if head_lift > 0.01 || torso_inv > 0.25 { 0.60 } else { 0.46 };
                 let pel_share = 1.0 - tor_share;
                 self.rigid_body_set[pelvis_h].add_force(vector![fwd_push.x * 0.6, roll_sup * pel_share, fwd_push.z * 0.6], true);
                 self.rigid_body_set[torso_h].add_force(vector![fwd_push.x * 0.4, roll_sup * tor_share, fwd_push.z * 0.4], true);
-                self.rigid_body_set[pelvis_h].add_torque(roll_tq * 0.65, true);
-                self.rigid_body_set[torso_h].add_torque(roll_tq * 0.35, true);
+                self.rigid_body_set[pelvis_h].add_torque(roll_tq * 0.65 + align_p - w_off_p * 54.0, true);
+                self.rigid_body_set[torso_h].add_torque(roll_tq * 0.35 + align_t - w_off_t * 44.0, true);
             } else {
-                // Elastic spring-out: rise cleanly onto the feet only once upright enough to plant!
-                let target_h = 0.62 + 0.29 * local_up.y.clamp(0.0, 1.0);
-                let lift = (875.0 + (target_h - pelvis_h_above) * 2100.0 - avg_vy * 640.0).clamp(0.0, 2100.0);
-                let righting_p = local_up.cross(&Vector::y()) * 520.0 - pelvis_angvel * 68.0;
-                let torso_angvel = *self.rigid_body_set[torso_h].angvel();
-                let righting_t = torso_up_w.cross(&Vector::y()) * 440.0 - torso_angvel * 58.0;
+                // Smooth athletic roll-up: stand cleanly onto both feet facing straight forward!
+                let target_h = 0.74 + 0.18 * local_up.y.clamp(0.0, 1.0);
+                let lift = (875.0 + (target_h - pelvis_h_above) * 2500.0 - avg_vy * 660.0).clamp(0.0, 2600.0);
+                let righting_p = local_up.cross(&Vector::y()) * 560.0 + align_p - pelvis_angvel * 74.0;
+                let righting_t = torso_up_w.cross(&Vector::y()) * 480.0 + align_t - torso_angvel * 64.0;
                 self.rigid_body_set[pelvis_h].add_force(vector![fwd_push.x * 0.6, lift * 0.6, fwd_push.z * 0.6], true);
                 self.rigid_body_set[torso_h].add_force(vector![fwd_push.x * 0.4, lift * 0.4, fwd_push.z * 0.4], true);
                 self.rigid_body_set[pelvis_h].add_torque(righting_p, true);
@@ -4538,8 +4569,8 @@ pub fn visible_leg_delay(v: f32) -> f32 {
     PTS[3].1
 }
 
-/// Duration (seconds) of a full Parkour Safety Shoulder Roll.
-pub const PARKOUR_ROLL_DURATION: f32 = 0.52;
+/// Duration (seconds) of a full Parkour Forward Safety Roll.
+pub const PARKOUR_ROLL_DURATION: f32 = 0.80;
 
 impl ParkourWorld {
     /// Normalized progress `[0.0, 1.0]` through an active Parkour Safety Roll (`0.0` when inactive).
@@ -4632,14 +4663,16 @@ impl ParkourWorld {
         true
     }
 
-    fn start_safety_roll(&mut self, v_fwd: f32, _impact_speed: f32) {
+    fn start_safety_roll(&mut self, v_fwd: f32, impact_speed: f32) {
         if self.fall.phase != crate::falling::FallPhase::None {
             self.end_fall();
         }
         self.parkour_roll_timer = PARKOUR_ROLL_DURATION;
-        self.parkour_roll_cooldown = 0.95;
-        // Preserve actual forward travel speed (with slight floor-contact energy loss, never accelerating from standstill)
-        self.parkour_roll_speed = (v_fwd * 0.94).clamp(1.8, 5.1);
+        self.parkour_roll_cooldown = 1.05;
+        // Redirect downward landing energy into smooth forward roll travel so linear COM speed
+        // matches rolling circumference (v ≈ ω * R) instead of spinning in place or overshooting!
+        let redirected = (v_fwd * v_fwd + (0.40 * impact_speed.max(0.0)).powi(2)).sqrt();
+        self.parkour_roll_speed = redirected.max(v_fwd * 0.96).clamp(3.6, 5.2);
         self.move_clock.begin(Move::SafetyRoll);
         self.landing_crouch = 0.0;
         self.momentum.bend_fwd_energy = 0.0;

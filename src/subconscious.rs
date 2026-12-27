@@ -396,25 +396,27 @@ pub fn compute_coordinated_pose(
     // "lean way more when sprinting"): about 6 degrees more at a slow jog, 7 at a jog, 10 at a
     // run and 14 at a sprint, split between pelvis tilt and spine.
     let run_lean = run_lean_extra(telem.speed_horiz) * ctx.settled.clamp(0.0, 1.0) * (1.0 - crouch) * (1.0 - gtuck);
-    let sub_spine_x = (gait_lean_x - 0.075 * jog_lean - 0.45 * run_lean
+    let roll_spine_unfold = ((proll_u - 0.72) / 0.26).clamp(0.0, 1.0);
+    let roll_spine_unfold_s = roll_spine_unfold * roll_spine_unfold * (3.0 - 2.0 * roll_spine_unfold);
+    let roll_spine_x = -1.02 + 0.86 * roll_spine_unfold_s;
+    let base_spine_x = gait_lean_x - 0.075 * jog_lean - 0.45 * run_lean
         - 0.24 * crouch
         - 0.22 * gtuck
         - 0.34 * jprep
         + 0.16 * jlaunch
         + 0.20 * brake
-        - 0.96 * proll
-        + 0.016 * breath)
+        + 0.016 * breath;
+    let sub_spine_x = (base_spine_x * (1.0 - proll) + roll_spine_x * proll)
         .min(if tland > 0.02 { -0.34 * tland } else { f32::INFINITY });
     // Expressive shoulder/hip counter-rotation during walk (~8 deg swagger) & sprint (~14 deg athletic drive)
-    // During right-shoulder safety roll, turn right shoulder forward (+Y) and curve upper back left (+Z)
-    // so the head stays tucked safely away from the grounded right shoulder.
-    let sub_spine_y = -stride_sin * (0.14 * walk_f + 0.11 * sprint_f)
-        + 0.26 * proll
-        + 0.045 * idle_w; // Subtle relaxed athletic idle shoulder turn
-    let sub_spine_z = stride_sin * (0.055 * walk_f + 0.030 * sprint_f)
+    // During a safety roll, keep the spine dead-straight centered (zero yaw twist or crooked side lean!).
+    let sub_spine_y = (-stride_sin * (0.14 * walk_f + 0.11 * sprint_f)
+        + 0.045 * idle_w)
+        * (1.0 - proll);
+    let sub_spine_z = (stride_sin * (0.055 * walk_f + 0.030 * sprint_f)
         + bank_z
-        + 0.22 * proll
-        + 0.025 * idle_w;
+        + 0.025 * idle_w)
+        * (1.0 - proll);
 
     let cart_invert_w = ((cart_ph - 0.12) / 0.35).clamp(0.0, 1.0);
     let cart_from_bend =
@@ -524,8 +526,10 @@ pub fn compute_coordinated_pose(
     // -------------------------------------------------------------------------
     let tgaze = tland.max(ctx.trick_spot.clamp(0.0, 1.0));
     let sub_neck_x = if proll > 0.08 {
-        // Tuck chin deeply toward chest during Parkour Safety Roll so skull stays clear of the floor!
-        clamp_limit(-0.68 * proll, limits.neck_x)
+        // Tuck chin deeply toward chest through entry & middle, then lift smoothly to look straight forward at exit!
+        let look_fwd = ((proll_u - 0.70) / 0.24).clamp(0.0, 1.0);
+        let look_s = look_fwd * look_fwd * (3.0 - 2.0 * look_fwd);
+        clamp_limit(-0.66 * (1.0 - look_s) * proll, limits.neck_x)
     } else if deep_bend_tuck {
         // Bury chin deeply between the raised knees during hard forward bend-tuck
         clamp_limit(-0.64, limits.neck_x)
@@ -544,8 +548,8 @@ pub fn compute_coordinated_pose(
         clamp_limit(-ctx.torso_pitch_local * weights.head, limits.neck_x)
     };
     let sub_neck_z = if proll > 0.08 {
-        // Tilt head slightly left away from the grounded right shoulder
-        clamp_limit(0.18 * proll, limits.neck_z)
+        // Keep head straight centered during the safety roll (no sideways tilt!)
+        0.0
     } else if (air_tuck && !twist_tuck) || tland > 0.05 || in_cartwheel_plant {
         clamp_limit(-ctx.torso_roll_local * weights.head * (1.0 - tland) * if in_cartwheel_plant { 0.25 } else { 1.0 }, limits.neck_z)
     } else {
@@ -559,7 +563,7 @@ pub fn compute_coordinated_pose(
         0.0
     };
     let sub_neck_y = clamp_limit(
-        (ctx.turn_lean * 0.9).clamp(-0.30, 0.30) - 0.04 * idle_w + 0.44 * proll + sf_look,
+        ((ctx.turn_lean * 0.9).clamp(-0.30, 0.30) - 0.04 * idle_w + sf_look) * (1.0 - proll),
         limits.neck_y,
     );
 
@@ -700,37 +704,33 @@ pub fn compute_coordinated_pose(
         sub_r_el_x = sub_r_el_x * (1.0 - w) + te_r * w;
     }
 
-    // Parkour Safety Shoulder Roll:
-    // 1. Entry (proll_u < 0.42): reach BOTH hands forward-down onto the ground ahead of/under the
-    //    shoulders with springy elbows to absorb impact, guide onto the right shoulder, and keep
-    //    the head completely off the concrete!
-    // 2. Shoulder roll (0.42..0.72): peel hands off concrete and tuck compactly near knees/shins.
-    // 3. Roll-up (0.72..1.0): swing arms forward for athletic sprint-exit balance.
+    // Parkour Forward Safety Roll (straight-forward, symmetric):
+    // 1. Entry (proll_u < 0.24): reach both arms straight forward-overhead toward the ground.
+    // 2. Middle (0.24..0.66): arms raised overhead, somewhat bent (~40 deg), palms planted firmly
+    //    on the floor supporting the shoulders well above the tucked head.
+    // 3. Exit (0.66..1.00): keep both arms raised cleanly next to the ears as the character rises
+    //    looking straight forward!
     if proll > 0.02 {
-        let tuck_blend = ((proll_u - 0.36) / 0.22).clamp(0.0, 1.0);
-        let tuck_s = tuck_blend * tuck_blend * (3.0 - 2.0 * tuck_blend);
-        let exit_blend = ((proll_u - 0.70) / 0.24).clamp(0.0, 1.0);
-        let exit_s = exit_blend * exit_blend * (3.0 - 2.0 * exit_blend);
+        let mid_t = (proll_u / 0.16).clamp(0.0, 1.0);
+        let mid_s = mid_t * mid_t * (3.0 - 2.0 * mid_t);
+        let exit_t = ((proll_u - 0.66) / 0.22).clamp(0.0, 1.0);
+        let exit_s = exit_t * exit_t * (3.0 - 2.0 * exit_t);
 
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        // Phase 1 (hands reaching forward-down onto floor ahead of head) -> Phase 2 (wide protective tuck) -> Phase 3 (balance exit)
-        let l_sx = mix(mix(2.08, 1.04, tuck_s), 0.44, exit_s);
-        let r_sx = mix(mix(2.14, 1.10, tuck_s), 0.50, exit_s);
-        let l_sy = mix(mix(0.18, -0.22, tuck_s), 0.0, exit_s);
-        let r_sy = mix(mix(-0.24, 0.22, tuck_s), 0.0, exit_s);
-        let l_sz = mix(mix(-0.38, -0.46, tuck_s), -0.24, exit_s);
-        let r_sz = mix(mix(0.36, 0.46, tuck_s), 0.24, exit_s);
-        let l_ex = mix(mix(0.32, 1.38, tuck_s), 0.88, exit_s);
-        let r_ex = mix(mix(0.38, 1.44, tuck_s), 0.92, exit_s);
+        let sh_x = mix(mix(2.45, 2.68, mid_s), 2.76, exit_s);
+        let splay = mix(mix(0.16, 0.16, mid_s), 0.10, exit_s);
+        let el_x = mix(mix(0.45, 0.62, mid_s), 0.20, exit_s);
+        let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
+        let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
 
-        sub_l_sh_x = sub_l_sh_x * (1.0 - proll) + l_sx * proll;
-        sub_r_sh_x = sub_r_sh_x * (1.0 - proll) + r_sx * proll;
+        sub_l_sh_x = sub_l_sh_x * (1.0 - proll) + sh_x * proll;
+        sub_r_sh_x = sub_r_sh_x * (1.0 - proll) + sh_x * proll;
         sub_l_sh_y = sub_l_sh_y * (1.0 - proll) + l_sy * proll;
         sub_r_sh_y = sub_r_sh_y * (1.0 - proll) + r_sy * proll;
         sub_l_sh_z = sub_l_sh_z * (1.0 - proll) + l_sz * proll;
         sub_r_sh_z = sub_r_sh_z * (1.0 - proll) + r_sz * proll;
-        sub_l_el_x = sub_l_el_x * (1.0 - proll) + l_ex * proll;
-        sub_r_el_x = sub_r_el_x * (1.0 - proll) + r_ex * proll;
+        sub_l_el_x = sub_l_el_x * (1.0 - proll) + el_x * proll;
+        sub_r_el_x = sub_r_el_x * (1.0 - proll) + el_x * proll;
     }
 
     // Neutral airborne jump / ledge drop: arms carry upward momentum on ascent, ease into apex & balance wide on descent
@@ -825,9 +825,12 @@ pub fn compute_coordinated_pose(
         if input.head_turn.abs() > 0.1 || telem.feet_grounded {
             (0.20, -0.62, -0.34, 2.14, 0.04, 0.72, 0.30, 2.18)
         } else if prep_roll_air {
-            // Descending into a Bend+Tuck Safety Roll: bring both hands forward-down ready to meet
-            // the concrete and protect the head on touchdown!
-            (1.48, 0.10, -0.28, 0.38, 1.54, -0.14, 0.28, 0.42)
+            // Descending into a Bend+Tuck Safety Roll: bring both hands symmetrically forward-down
+            // ready to meet the concrete and protect the head on touchdown!
+            let rx = 1.72;
+            let (ly, lz) = outward_yz(rx, 0.18, -1.0);
+            let (ry, rz) = outward_yz(rx, 0.18, 1.0);
+            (rx, ly, lz, 0.40, rx, ry, rz, 0.40)
         } else if deep_bend_tuck {
             // Hard bend-tuck: elbows on the sides of the body, forearms outside the thighs hugging the shins
             (0.06, 0.06, -0.46, 2.04, 0.06, -0.06, 0.46, 2.04)
@@ -999,28 +1002,25 @@ pub fn compute_coordinated_pose(
         sub_r_knee_x = sub_r_knee_x * (1.0 - jlaunch) - 0.10 * jlaunch;
     }
 
-    // Parkour Safety Shoulder Roll: tight compact tucked ball from entry through shoulder roll
-    // (never straight legs!), unfolding cleanly into a staggered athletic roll-up!
+    // Parkour Forward Safety Roll: symmetric tight tucked ball from entry through the inverted
+    // middle (never straight legs!), unfolding cleanly onto both feet for the roll-up!
     let mut roll_l_hip_y = 0.0_f32;
     let mut roll_r_hip_y = 0.0_f32;
     if proll > 0.02 {
-        let unfold = ((proll_u - 0.66) / 0.30).clamp(0.0, 1.0);
+        let unfold = ((proll_u - 0.68) / 0.28).clamp(0.0, 1.0);
         let u_s = unfold * unfold * (3.0 - 2.0 * unfold);
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let l_hx = mix(1.48, 1.18, u_s);
-        let r_hx = mix(1.42, 0.88, u_s);
-        let l_kx = mix(-2.22, -1.62, u_s);
-        let r_kx = mix(-2.18, -1.16, u_s);
-        let l_hz = mix(-0.16, -0.10, u_s);
-        let r_hz = mix(0.16, 0.10, u_s);
-        let spread_y = mix(0.18, 0.0, u_s);
+        let hx = mix(1.48, 0.62, u_s);
+        let kx = mix(-2.24, -0.82, u_s);
+        let hz = mix(0.14, 0.06, u_s);
+        let spread_y = mix(0.15, 0.0, u_s);
 
-        sub_l_hip_x = sub_l_hip_x * (1.0 - proll) + l_hx * proll;
-        sub_r_hip_x = sub_r_hip_x * (1.0 - proll) + r_hx * proll;
-        sub_l_knee_x = sub_l_knee_x * (1.0 - proll) + l_kx * proll;
-        sub_r_knee_x = sub_r_knee_x * (1.0 - proll) + r_kx * proll;
-        sub_l_hip_z = sub_l_hip_z * (1.0 - proll) + l_hz * proll;
-        sub_r_hip_z = sub_r_hip_z * (1.0 - proll) + r_hz * proll;
+        sub_l_hip_x = sub_l_hip_x * (1.0 - proll) + hx * proll;
+        sub_r_hip_x = sub_r_hip_x * (1.0 - proll) + hx * proll;
+        sub_l_knee_x = sub_l_knee_x * (1.0 - proll) + kx * proll;
+        sub_r_knee_x = sub_r_knee_x * (1.0 - proll) + kx * proll;
+        sub_l_hip_z = sub_l_hip_z * (1.0 - proll) - hz * proll;
+        sub_r_hip_z = sub_r_hip_z * (1.0 - proll) + hz * proll;
         roll_l_hip_y = spread_y * proll;
         roll_r_hip_y = -spread_y * proll;
     }
