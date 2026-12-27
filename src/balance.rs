@@ -903,7 +903,7 @@ impl ParkourWorld {
                     && (self.trick_flight || self.trick_landing > 0.05)
                     && !self.collisions.thrown
                     && !self.collisions.tripped();
-                let step_top = self.recovery.top_speed + if trick_step { 0.5 } else { 0.0 };
+                let step_top = self.recovery.top_speed + if trick_step { 1.5 } else { 0.0 };
                 let (force, torque) = ground_reaction(cop - m.com, push, torque, brake, righting, m.vel, step_top);
                 let slower = self.no_faster_than_knocked(force, m.vel);
                 let torque = torque + (cop - m.com).cross(&(slower - force));
