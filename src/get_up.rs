@@ -752,7 +752,7 @@ impl ParkourWorld {
                     let at = Vec3::from_array(h.at);
                     let dist = (at - s).length();
                     let should_lift = if in_roll_plant {
-                        dist > reach + 0.03 || roll_u >= 0.64 || (at - s).dot(roll_fwd) < -0.32
+                        dist > reach + 0.03 || roll_u >= 0.36 || (at - s).dot(roll_fwd) < -0.22
                     } else if !in_plant {
                         true
                     } else {
