@@ -659,7 +659,7 @@ impl ParkourWorld {
             match &mut self.ground_hands[k] {
                 None => {
                     if in_roll_plant {
-                        let latch_near = (vis_clear <= 0.24 || phys_clear <= 0.22)
+                        let latch_near = (vis_clear <= 0.16 || phys_clear <= 0.15)
                             && (w - s).dot(roll_fwd) >= -0.25;
                         if can_latch && !self.ground_hand_released[k] && latch_near {
                             let mut at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
@@ -673,11 +673,11 @@ impl ParkourWorld {
                             if side * lat < min_lat {
                                 at += right_xz * (side * min_lat - lat);
                             }
-                            // Plant hands under/just ahead of the shoulders (not stretched far forward)
-                            // so the arms visibly bend to cushion the drop into the upper back.
+                            // Plant hands right under the shoulders (not stretched far forward)
+                            // so straight reaching arms bend visibly as soon as weight loads them!
                             let fwd_off = (at - sh_mid).dot(roll_fwd);
-                            if fwd_off > 0.14 {
-                                at -= roll_fwd * (fwd_off - 0.14);
+                            if fwd_off > 0.10 {
+                                at -= roll_fwd * (fwd_off - 0.10);
                             }
                             if (at - s).length() <= reach + 0.06 {
                                 let fingers = compute_fingers(k, mid);

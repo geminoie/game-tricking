@@ -719,15 +719,17 @@ pub fn compute_coordinated_pose(
     if proll > 0.02 {
         let mid_t = (proll_u / 0.16).clamp(0.0, 1.0);
         let mid_s = mid_t * mid_t * (3.0 - 2.0 * mid_t);
-        let lower_t = ((proll_u - 0.18) / 0.22).clamp(0.0, 1.0);
-        let lower_s = lower_t * lower_t * (3.0 - 2.0 * lower_t);
+        // Keep arms nearly straight while reaching toward the ground (u < 0.14), then bend
+        // elbows progressively once hands contact the concrete to cushion onto the upper back!
+        let cushion_t = ((proll_u - 0.14) / 0.20).clamp(0.0, 1.0);
+        let cushion_s = cushion_t * cushion_t * (3.0 - 2.0 * cushion_t);
         let exit_t = ((proll_u - 0.56) / 0.26).clamp(0.0, 1.0);
         let exit_s = exit_t * exit_t * (3.0 - 2.0 * exit_t);
 
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let sh_x = mix(mix(2.40, 2.66, mid_s), 2.76, exit_s);
+        let sh_x = mix(mix(2.05, 2.66, mid_s), 2.76, exit_s);
         let splay = mix(mix(0.28, 0.32, mid_s), 0.22, exit_s);
-        let el_x = mix(mix(mix(0.65, 1.05, mid_s), 1.38, lower_s), 0.20, exit_s);
+        let el_x = mix(mix(0.12, 1.42, cushion_s), 0.20, exit_s);
         let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
         let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
 
@@ -835,10 +837,10 @@ pub fn compute_coordinated_pose(
         } else if prep_roll_air {
             // Descending into a Bend+Tuck Safety Roll: bring both hands symmetrically forward-down
             // ready to meet the concrete and protect the head on touchdown!
-            let rx = 1.72;
+            let rx = 1.78;
             let (ly, lz) = outward_yz(rx, 0.28, -1.0);
             let (ry, rz) = outward_yz(rx, 0.28, 1.0);
-            (rx, ly, lz, 0.40, rx, ry, rz, 0.40)
+            (rx, ly, lz, 0.14, rx, ry, rz, 0.14)
         } else if deep_bend_tuck {
             // Hard bend-tuck: elbows on the sides of the body, forearms outside the thighs hugging the shins
             (0.06, 0.06, -0.46, 2.04, 0.06, -0.06, 0.46, 2.04)
