@@ -659,10 +659,26 @@ impl ParkourWorld {
             match &mut self.ground_hands[k] {
                 None => {
                     if in_roll_plant {
-                        let latch_near = (vis_clear <= 0.24 || phys_clear <= 0.22)
+                        let latch_near = (vis_clear <= 0.16 || phys_clear <= 0.15)
                             && (w - s).dot(roll_fwd) >= -0.25;
                         if can_latch && !self.ground_hand_released[k] && latch_near {
-                            let at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
+                            let mut at = Vec3::new(w.x, floor + GROUND_PALM_H, w.z);
+                            // Keep planted hands at least slightly wider than shoulder width so
+                            // elbows never collapse inward toward the center while bearing load.
+                            let sh_mid = 0.5 * (raw_joints[6] + raw_joints[10]);
+                            let right_xz = roll_fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+                            let side = if k == 0 { -1.0 } else { 1.0 };
+                            let min_lat = 0.5 * (raw_joints[10] - raw_joints[6]).length() + 0.03;
+                            let lat = (at - sh_mid).dot(right_xz);
+                            if side * lat < min_lat {
+                                at += right_xz * (side * min_lat - lat);
+                            }
+                            // Plant hands directly under the shoulders (not stretched far forward)
+                            // so straight reaching arms bend visibly as soon as weight loads them!
+                            let fwd_off = (at - sh_mid).dot(roll_fwd);
+                            if fwd_off > 0.04 {
+                                at -= roll_fwd * (fwd_off - 0.04);
+                            }
                             if (at - s).length() <= reach + 0.06 {
                                 let fingers = compute_fingers(k, mid);
                                 self.ground_hands[k] = Some(crate::physics::GroundHand {
@@ -752,7 +768,7 @@ impl ParkourWorld {
                     let at = Vec3::from_array(h.at);
                     let dist = (at - s).length();
                     let should_lift = if in_roll_plant {
-                        dist > reach + 0.03 || roll_u >= 0.36 || (at - s).dot(roll_fwd) < -0.22
+                        dist > reach - 0.04 || roll_u >= 0.33 || (at - s).dot(roll_fwd) < -0.14
                     } else if !in_plant {
                         true
                     } else {
@@ -834,9 +850,14 @@ impl ParkourWorld {
             let peel_up = if h.lifting && h.planted { (1.0 - u) * 0.28 } else { 0.0 };
             let at = Vec3::from_array(h.at) + Vec3::Y * peel_up;
             let fingers = Vec3::from_array(h.fingers);
-            // Stable chest-frame posterior-lateral elbow hint so elbows never flip across the arm axis
-            let elbow_dir = (pose.rot[2] * Vec3::new(if k == 0 { -0.35 } else { 0.35 }, 0.0, 0.90))
-                .normalize_or(Vec3::Z);
+            // Stable chest-frame posterior-lateral elbow hint so elbows never flip across the arm
+            // axis (and flare cleanly outside shoulder width during a Parkour Safety Roll).
+            let elbow_local = if self.parkour_roll_timer > 0.0 {
+                Vec3::new(if k == 0 { -0.72 } else { 0.72 }, 0.0, 0.80)
+            } else {
+                Vec3::new(if k == 0 { -0.35 } else { 0.35 }, 0.0, 0.90)
+            };
+            let elbow_dir = (pose.rot[2] * elbow_local).normalize_or(Vec3::Z);
             let hint = (j[root] + at) * 0.5 + elbow_dir * 0.35;
             there.reach(root, mid, end, hint, at);
             let flat_hand = crate::character::palm_orientation(k, Vec3::NEG_Y, fingers);

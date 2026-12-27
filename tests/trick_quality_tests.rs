@@ -861,6 +861,8 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
         let mut mid_max_el_deg = 0.0_f32;
         let mut end_max_sh_deg = 0.0_f32;
         let mut end_max_torso_yaw_deg = 0.0_f32;
+        let mut min_elbow_minus_shoulder_m = f32::INFINITY;
+        let mut min_phys_elbow_minus_shoulder_m = f32::INFINITY;
 
         for i in 0..200 {
             let t = i as f32 * DT;
@@ -916,6 +918,17 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 worst_clear = worst_clear.min(sc.worst_clearance);
                 let pose = world.rendered_bones();
                 let joints = pose.joints();
+                let chest_r = pose.rot[2] * Vec3::X;
+                let sh_w = (joints[10] - joints[6]).length();
+                let el_w = (joints[11] - joints[7]).length();
+                let el_x = (joints[11] - joints[7]).dot(chest_r);
+                min_elbow_minus_shoulder_m = min_elbow_minus_shoulder_m.min(el_w.min(el_x) - sh_w);
+                let t_iso = *world.rigid_body_set[world.part_handle(BodyPart::Torso)].position();
+                let l_ua = *world.rigid_body_set[world.part_handle(BodyPart::LeftUpperArm)].position();
+                let r_ua = *world.rigid_body_set[world.part_handle(BodyPart::RightUpperArm)].position();
+                let l_el_p = t_iso.inverse_transform_point(&l_ua.transform_point(&point![0.0, -0.14, 0.0]));
+                let r_el_p = t_iso.inverse_transform_point(&r_ua.transform_point(&point![0.0, -0.14, 0.0]));
+                min_phys_elbow_minus_shoulder_m = min_phys_elbow_minus_shoulder_m.min((r_el_p.x - l_el_p.x) - 0.42);
                 min_vis_head_y = min_vis_head_y.min(joints[4].y);
                 min_hand_y = min_hand_y.min(joints[8].y).min(joints[12].y);
                 if joints[8].y < 0.14 {
@@ -936,7 +949,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
         let end = world.compute_telemetry();
         let tricks: Vec<_> = detector.completed_history.iter().map(|c| c.trick.clone()).collect();
         println!(
-            "[safety-roll] rolled={rolled}, tricks={tricks:?}, sp_x={peak_spine_bend_deg:.1}deg, hip_x={peak_hip_deg:.1}deg, neck_x={peak_neck_bend_deg:.1}deg, knee={peak_knee_deg:.1}deg, back_y=({min_roll_torso_y:.2}m,{min_roll_pelvis_y:.2}m), hand_y={min_hand_y:.3}m, palm_y={min_palm_y:+.2}, head_y={min_vis_head_y:.3}m, clear={worst_clear:+.3}m, spine_y={max_spine_yaw_deg:.1}deg, spine_z={max_spine_side_deg:.1}deg, neck_y={max_neck_yaw_deg:.1}deg, mid_sh={mid_max_sh_deg:.0}deg, mid_el={mid_max_el_deg:.0}deg, end_sh={end_max_sh_deg:.0}deg, end_tyaw={end_max_torso_yaw_deg:.1}deg, travel={roll_travel_m:.2}m, end_up={:.2}",
+            "[safety-roll] rolled={rolled}, tricks={tricks:?}, sp_x={peak_spine_bend_deg:.1}deg, hip_x={peak_hip_deg:.1}deg, neck_x={peak_neck_bend_deg:.1}deg, knee={peak_knee_deg:.1}deg, back_y=({min_roll_torso_y:.2}m,{min_roll_pelvis_y:.2}m), el_gap=({min_elbow_minus_shoulder_m:+.3}m,{min_phys_elbow_minus_shoulder_m:+.3}m), hand_y={min_hand_y:.3}m, palm_y={min_palm_y:+.2}, head_y={min_vis_head_y:.3}m, clear={worst_clear:+.3}m, spine_y={max_spine_yaw_deg:.1}deg, spine_z={max_spine_side_deg:.1}deg, neck_y={max_neck_yaw_deg:.1}deg, mid_sh={mid_max_sh_deg:.0}deg, mid_el={mid_max_el_deg:.0}deg, end_sh={end_max_sh_deg:.0}deg, end_tyaw={end_max_torso_yaw_deg:.1}deg, travel={roll_travel_m:.2}m, end_up={:.2}",
             end.torso_up_dot
         );
         assert!(rolled && tricks.contains(&RecognizedTrick::ParkourRoll), "Bend+Tuck forward landing must execute ParkourRoll");
@@ -945,6 +958,10 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
         assert!(
             min_roll_torso_y <= 0.34 && min_roll_pelvis_y <= 0.36,
             "After hands touch, the rounded back must actually touch and roll on the floor instead of hopping like a handspring (tor_y={min_roll_torso_y:.2}m, pel_y={min_roll_pelvis_y:.2}m)"
+        );
+        assert!(
+            min_elbow_minus_shoulder_m >= 0.0 && min_phys_elbow_minus_shoulder_m >= 0.0,
+            "Elbows must ALWAYS stay equal or wider than shoulder width throughout the safety roll (vis_diff={min_elbow_minus_shoulder_m:+.3}m, phys_diff={min_phys_elbow_minus_shoulder_m:+.3}m)"
         );
         assert!(
             peak_spine_bend_deg >= 58.0 && peak_hip_deg >= 105.0 && peak_neck_bend_deg >= 32.0,
@@ -1191,6 +1208,8 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
     let run_roll = |label: &str, mut w: ParkourWorld, steps: usize, f: &dyn Fn(f32, &PhysicsTelemetry) -> LimbInput| {
         let mut rolled = false;
         let mut peak_knee_deg = 0.0_f32;
+        let mut min_el_minus_sh = f32::INFINITY;
+        let mut worst_info = String::new();
         for i in 0..steps {
             let t = i as f32 * DT;
             let pre = w.compute_telemetry();
@@ -1202,12 +1221,33 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
             if w.parkour_roll_timer > 0.0 {
                 let ja = w.measure_joint_angles();
                 peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
+                let pose = w.rendered_bones();
+                let j = pose.joints();
+                let sh_w = (j[10] - j[6]).length();
+                let el_w = (j[11] - j[7]).length();
+                let chest_r = pose.rot[2] * Vec3::X;
+                let el_x = (j[11] - j[7]).dot(chest_r);
+                let sh_x = (j[10] - j[6]).dot(chest_r);
+                let d = el_w.min(el_x) - sh_w.max(sh_x);
+                if d < min_el_minus_sh {
+                    min_el_minus_sh = d;
+                    let u = 1.0 - w.parkour_roll_timer / game_tricking::physics::PARKOUR_ROLL_DURATION;
+                    worst_info = format!(
+                        "u={u:.2} sh_w={sh_w:.3} el_w={el_w:.3} el_x={el_x:.3} l_sh=({:.2},{:.2},{:.2}) r_sh=({:.2},{:.2},{:.2})",
+                        ja.l_shoulder[0], ja.l_shoulder[1], ja.l_shoulder[2],
+                        ja.r_shoulder[0], ja.r_shoulder[1], ja.r_shoulder[2],
+                    );
+                }
             }
         }
         let end = w.compute_telemetry();
-        println!("[roll-trigger {label:<32}] rolled={rolled}, knee={peak_knee_deg:.1}deg, end_up={:.2}", end.torso_up_dot);
+        println!("[roll-trigger {label:<32}] rolled={rolled}, knee={peak_knee_deg:.1}deg, end_up={:.2}, min_el_diff={min_el_minus_sh:+.3}m ({worst_info})", end.torso_up_dot);
         assert!(rolled, "{label}: must trigger Parkour Safety Roll");
         assert!(peak_knee_deg >= 100.0, "{label}: must tuck knees tightly (got {peak_knee_deg:.1}deg)");
+        assert!(
+            min_el_minus_sh >= 0.0,
+            "{label}: elbows pinched narrower than shoulder width during roll (min_el_diff={min_el_minus_sh:+.3}m, {worst_info})"
+        );
         assert!(end.torso_up_dot >= 0.80, "{label}: must recover upright cleanly (end_up={:.2})", end.torso_up_dot);
     };
 
@@ -1265,6 +1305,14 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
         else if t < 0.72 { LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() } }
         else if !pre.feet_grounded && pre.pelvis_vel[1] < -1.5 { LimbInput { torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
         else { LimbInput::default() }
+    });
+
+    // 8. 3m drop holding I+Shift continuously through the fall AND the entire roll
+    let mut w8 = ParkourWorld::new_runway_at(vector![0.0, 3.0, 0.0]);
+    for &h in &w8.rig.bodies { w8.rigid_body_set[h].set_linvel(vector![0.0, 0.0, -3.5], true); }
+    run_roll("3m drop continuous I+Sh roll", w8, 170, &|t, _pre| {
+        if t < 1.55 { LimbInput { move_dir: [0.0, 1.0], torso_pitch: 1.0, arm_tuck: true, ..Default::default() } }
+        else { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
     });
 }
 

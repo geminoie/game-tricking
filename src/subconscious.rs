@@ -719,15 +719,17 @@ pub fn compute_coordinated_pose(
     if proll > 0.02 {
         let mid_t = (proll_u / 0.16).clamp(0.0, 1.0);
         let mid_s = mid_t * mid_t * (3.0 - 2.0 * mid_t);
-        let lower_t = ((proll_u - 0.18) / 0.22).clamp(0.0, 1.0);
-        let lower_s = lower_t * lower_t * (3.0 - 2.0 * lower_t);
+        // Keep arms straight while reaching toward the ground (u <= 0.12), then bend elbows
+        // immediately on touchdown (0.12..0.26) to cushion smoothly onto the upper back!
+        let cushion_t = ((proll_u - 0.12) / 0.14).clamp(0.0, 1.0);
+        let cushion_s = 1.0 - (1.0 - cushion_t) * (1.0 - cushion_t);
         let exit_t = ((proll_u - 0.56) / 0.26).clamp(0.0, 1.0);
         let exit_s = exit_t * exit_t * (3.0 - 2.0 * exit_t);
 
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let sh_x = mix(mix(2.40, 2.66, mid_s), 2.76, exit_s);
-        let splay = mix(mix(0.20, 0.22, mid_s), 0.12, exit_s);
-        let el_x = mix(mix(mix(0.45, 0.72, mid_s), 1.10, lower_s), 0.20, exit_s);
+        let sh_x = mix(mix(2.05, 2.66, mid_s), 2.76, exit_s);
+        let splay = mix(mix(0.28, 0.32, mid_s), 0.22, exit_s);
+        let el_x = mix(mix(0.10, 1.52, cushion_s), 0.20, exit_s);
         let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
         let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
 
@@ -808,7 +810,7 @@ pub fn compute_coordinated_pose(
         sub_r_el_x = sub_r_el_x * (1.0 - wk_push) + 1.15 * wk_push;
     }
 
-    let arm_demand = if proll > 0.08 || svault > 0.15 {
+    let arm_demand = if proll > 0.01 || svault > 0.15 {
         0.0
     } else if input.arm_tuck {
         1.0
@@ -835,10 +837,10 @@ pub fn compute_coordinated_pose(
         } else if prep_roll_air {
             // Descending into a Bend+Tuck Safety Roll: bring both hands symmetrically forward-down
             // ready to meet the concrete and protect the head on touchdown!
-            let rx = 1.72;
-            let (ly, lz) = outward_yz(rx, 0.18, -1.0);
-            let (ry, rz) = outward_yz(rx, 0.18, 1.0);
-            (rx, ly, lz, 0.40, rx, ry, rz, 0.40)
+            let rx = 1.78;
+            let (ly, lz) = outward_yz(rx, 0.28, -1.0);
+            let (ry, rz) = outward_yz(rx, 0.28, 1.0);
+            (rx, ly, lz, 0.14, rx, ry, rz, 0.14)
         } else if deep_bend_tuck {
             // Hard bend-tuck: elbows on the sides of the body, forearms outside the thighs hugging the shins
             (0.06, 0.06, -0.46, 2.04, 0.06, -0.06, 0.46, 2.04)

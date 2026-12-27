@@ -2037,8 +2037,9 @@ impl ParkourWorld {
             && self.speed_vault_timer <= 0.0
             && self.push.side_flip_set().0 == 0.0
             && wall_brace <= 0.05;
-        if symmetric_arm_raise {
-            let splay = 0.26_f32;
+        let roll_outward_arms = self.parkour_roll_timer > 0.0 || parkour_roll_prep;
+        if symmetric_arm_raise || roll_outward_arms {
+            let splay = if roll_outward_arms { 0.30_f32 } else { 0.26_f32 };
             let lx = pose.l_shoulder[0];
             let rx = pose.r_shoulder[0];
             pose.l_shoulder[1] = (splay * lx.sin()).clamp(self.joint_limits.l_shoulder_y[0], self.joint_limits.l_shoulder_y[1]);
@@ -2238,10 +2239,11 @@ impl ParkourWorld {
                 && !in_cartwheel_motor
                 && self.cartwheel_punch_timer <= 0.0
                 && self.parkour_roll_timer <= 0.0
+                && !parkour_roll_prep
                 && input.arm_raise <= 0.1;
             let overhead_vel_motor = euler[0] > 1.65
                 && !plain_air_attempt
-                && (!input.arm_tuck || self.parkour_roll_timer > 0.0);
+                && (!input.arm_tuck || self.parkour_roll_timer > 0.0 || parkour_roll_prep);
             if overhead_vel_motor {
                 let q_cur_rel = torso_rot_inv * (*bodies[uarm_h].rotation());
                 let q_des_rel = Rotation::from_euler_angles(euler[0], euler[1], euler[2]);
@@ -2289,13 +2291,26 @@ impl ParkourWorld {
             || (input.arm_raise < -0.25
                 && input.torso_pitch > 0.35
                 && input.torso_pitch > input.torso_roll.abs() * 0.9);
-        let reach = |cur: f32, mut e: [f32; 3]| {
+        let reach = |cur: f32, mut e: [f32; 3], side: f32| {
             if !in_bend_cart_reach {
                 e[0] = e[0].clamp(cur - SHOULDER_LEAD, cur + SHOULDER_LEAD);
             }
+            if roll_outward_arms {
+                let splay = 0.30_f32;
+                let (lim_y, lim_z) = if side < 0.0 {
+                    (self.joint_limits.l_shoulder_y, self.joint_limits.l_shoulder_z)
+                } else {
+                    (self.joint_limits.r_shoulder_y, self.joint_limits.r_shoulder_z)
+                };
+                e[1] = (-side * splay * e[0].sin()).clamp(lim_y[0], lim_y[1]);
+                e[2] = (side * splay * e[0].cos()).clamp(lim_z[0], lim_z[1]);
+            }
             e
         };
-        let (l_sh_t, r_sh_t) = (reach(now.l_shoulder[0], pose.l_shoulder), reach(now.r_shoulder[0], pose.r_shoulder));
+        let (l_sh_t, r_sh_t) = (
+            reach(now.l_shoulder[0], pose.l_shoulder, -1.0),
+            reach(now.r_shoulder[0], pose.r_shoulder, 1.0),
+        );
         apply_shoulder(
             self.rig.joints.l_shoulder,
             self.part_handle(BodyPart::LeftUpperArm),
@@ -3281,9 +3296,9 @@ impl ParkourWorld {
                 let in_back_roll = on_back_side && parkour_roll_phase < 0.64;
 
                 let (roll_sup, tor_share) = if !in_back_roll && parkour_roll_phase < 0.34 {
-                    let base_h = 0.90 + 0.08 * torso_inv;
+                    let base_h = 0.79 + 0.05 * torso_inv;
                     let head_lift = if torso_up_w.y < -0.25 {
-                        (0.48 - head_clear).clamp(0.0, 0.24)
+                        (0.33 - head_clear).clamp(0.0, 0.18)
                     } else {
                         0.0
                     };
@@ -3787,6 +3802,42 @@ impl ParkourWorld {
                 let rb = &mut self.rigid_body_set[c_h];
                 rb.set_position(Isometry::from_parts(Translation::from(new_pos), new_rot), false);
                 rb.set_angvel(new_w, false);
+            }
+
+            // During a Parkour Safety Roll, never let ground contact or inertia pinch either
+            // upper arm inward across its shoulder plane (keeps elbows >= shoulder width apart!).
+            if self.parkour_roll_timer > 0.0
+                && matches!(c_part, BodyPart::LeftUpperArm | BodyPart::RightUpperArm)
+            {
+                let (side, forearm_part) = if c_part == BodyPart::LeftUpperArm {
+                    (-1.0_f32, BodyPart::LeftForearm)
+                } else {
+                    (1.0_f32, BodyPart::RightForearm)
+                };
+                let c_iso_now = *self.rigid_body_set[c_h].position();
+                let q_rel_now = p_iso.rotation.inverse() * c_iso_now.rotation;
+                let d_loc = q_rel_now * vector![0.0, -1.0, 0.0];
+                let min_out = 0.08_f32;
+                if side * d_loc.x < min_out {
+                    let yz_sq = (d_loc.y * d_loc.y + d_loc.z * d_loc.z).max(1e-5);
+                    let scale = ((1.0 - min_out * min_out).max(0.0) / yz_sq).sqrt();
+                    let d_out = vector![side * min_out, d_loc.y * scale, d_loc.z * scale].normalize();
+                    if let Some(swing) = Rotation::rotation_between(&d_loc, &d_out) {
+                        let world_delta = p_iso.rotation * swing * p_iso.rotation.inverse();
+                        let anchor_world = p_iso.translation.vector + p_iso.rotation * p_anchor;
+                        for arm_part in [c_part, forearm_part] {
+                            let h = self.part_handle(arm_part);
+                            let iso = *self.rigid_body_set[h].position();
+                            let rel_pos = iso.translation.vector - anchor_world;
+                            let new_pos = anchor_world + world_delta * rel_pos;
+                            let new_rot = world_delta * iso.rotation;
+                            self.rigid_body_set[h].set_position(
+                                Isometry::from_parts(Translation::from(new_pos), new_rot),
+                                false,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
