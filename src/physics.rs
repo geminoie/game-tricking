@@ -432,6 +432,8 @@ pub struct ParkourWorld {
     pub cartwheel_inverted: bool,
     /// True when the active cartwheel was initiated primarily from forward bending (`I + O`)
     pub cartwheel_from_bend: bool,
+    /// True once the second hand has been put down during a forward-bend cartwheel, unlocking sideways torso rotation
+    pub cartwheel_bend_turn_ready: bool,
     /// Locked horizontal travel direction of the current cartwheel (follows roll/bend or run direction)
     pub cartwheel_travel_dir: [f32; 3],
     /// Target chest-facing yaw (sideways or diagonal to travel) for the current cartwheel
@@ -509,6 +511,8 @@ pub struct ParkourWorld {
     cartwheeling: bool,
     /// Seconds left in which the visible feet of a trick are held to the floor they are close to.
     pub(crate) sole_hold: f32,
+    /// Per-leg smoothed floor-clearance lift (m) used by `stand_on_the_soles`.
+    pub(crate) sole_lift: [f32; 2],
     /// Running support / propulsion / friction knobs (issue #1).
     pub locomotion_tuning: LocomotionTuning,
     /// Seconds of uninterrupted plain grounded running (no jumps, tricks, landings). The mocap
@@ -683,6 +687,7 @@ impl ParkourWorld {
             cartwheel_active: false,
             cartwheel_inverted: false,
             cartwheel_from_bend: false,
+            cartwheel_bend_turn_ready: false,
             cartwheel_travel_dir: [0.0, 0.0, -1.0],
             cartwheel_chest_yaw: 0.0,
             cartwheel_roll_sign: 1.0,
@@ -726,6 +731,7 @@ impl ParkourWorld {
             move_clock: Default::default(),
             cartwheeling: false,
             sole_hold: 0.0,
+            sole_lift: [0.0; 2],
             foot_lock: crate::foot_lock::FootLockSolver::default(),
             foot_lock_enabled: true,
             posture_authority: crate::posture::PostureAuthority::default(),
@@ -1385,6 +1391,7 @@ impl ParkourWorld {
         self.update_foot_lock(clamped_dt, prev_gait_phase);
         self.place_hands(clamped_dt, &input);
         self.update_ground_hands(clamped_dt, &input);
+        self.update_sole_lifts(clamped_dt);
         self.familiar_motion_cap = 1.0;
         self.compute_telemetry()
     }
@@ -1533,6 +1540,7 @@ impl ParkourWorld {
         if !wants_hand_plant && !telem.hands_grounded && telem.torso_up_dot > 0.55 {
             self.cartwheel_active = false;
             self.cartwheel_from_bend = false;
+            self.cartwheel_bend_turn_ready = false;
             self.cartwheel_hand_anchor = [None; 2];
         }
 
@@ -1946,6 +1954,8 @@ impl ParkourWorld {
             side_flip_set: self.push.side_flip_set(),
             cartwheel_phase,
             cartwheel_roll_sign: self.cartwheel_roll_sign,
+            cartwheel_from_bend: self.cartwheel_from_bend,
+            cartwheel_bend_turn_ready: self.cartwheel_bend_turn_ready,
             wall_kick_phase,
         };
 
@@ -2053,11 +2063,15 @@ impl ParkourWorld {
         // jump or landing under way) is placed by the subconscious rather than left to physics.
         // The flight phase of a settled run is as familiar as its stance.
         let run_flight = !telem.feet_grounded && self.foot_lock_grace > 0.0 && self.run_blend > 0.15;
+        let in_cartwheel_motion = self.cartwheel_active
+            || self.cartwheel_snapdown_timer > 0.0
+            || self.cartwheel_punch_timer > 0.0;
         let familiar = if (telem.feet_grounded || run_flight)
             // (Hands held up against a crate or a rail are over its top, not leaning on it.)
             && (!telem.hands_grounded || self.collisions.brace > 0.0)
             && (!airborne_neutral || run_flight)
             && !in_trick_pose
+            && !in_cartwheel_motion
             && !input.arm_tuck
             && !input.kick_left
             && !input.kick_right
@@ -2287,7 +2301,7 @@ impl ParkourWorld {
         // back (for example by a push-off's launch) while its target races ahead, letting the
         // gap grow makes the arm snap through it in a frame or two once it is free.
         let now = self.measure_joint_angles();
-        let in_bend_cart_reach = self.cartwheel_from_bend
+        let in_bend_cart_reach = (self.cartwheel_active && self.cartwheel_from_bend)
             || (input.arm_raise < -0.25
                 && input.torso_pitch > 0.35
                 && input.torso_pitch > input.torso_roll.abs() * 0.9);
@@ -2349,6 +2363,10 @@ impl ParkourWorld {
                 // Crisp tucked sideways Speed Vault knee clearance
                 let (hips, knees) = (crate::vault::HIPS_HOLD, crate::vault::KNEES_HOLD);
                 (hips, 1.75 * hips.sqrt(), hips, knees, 1.75 * knees.sqrt())
+            } else if self.cartwheel_snapdown_timer > 0.0 && self.cartwheel_from_bend {
+                // Crisp hip adduction/pike during front-cartwheel snap-down so both legs close
+                // together and aim downward toward the concrete cleanly against wheel inertia!
+                (3200.0, 108.0, 3800.0, 2400.0, 98.0)
             } else if in_cartwheel_motor {
                 // Smooth gymnastic V-split hip abduction during Cartwheel handstand
                 (2100.0, 96.0, 2800.0, 1800.0, 90.0)
@@ -2632,27 +2650,13 @@ impl ParkourWorld {
                 let chest_dir = side_dir;
                 self.cartwheel_roll_sign = roll_sign;
                 self.cartwheel_from_bend = from_bend;
+                self.cartwheel_bend_turn_ready = false;
                 self.cartwheel_travel_dir = [cart_dir.x, 0.0, cart_dir.z];
                 self.cartwheel_chest_yaw = (-chest_dir.x).atan2(-chest_dir.z);
                 self.cartwheel_active = true;
                 self.cartwheel_inverted = false;
                 self.cartwheel_hand_anchor = [None; 2];
                 self.ground_hand_released = [false; 2];
-            }
-
-            // Smoothly turn chest into the cartwheel plane BEFORE the lead hand plants
-            // so the palm never scrubs sideways across the floor!
-            let yaw_rate = if self.cartwheel_from_bend {
-                24.0
-            } else if move_mag > 0.30 || telem.speed_horiz > 1.4 {
-                20.0
-            } else {
-                16.0
-            };
-            let yaw_delta = wrap_pi(self.cartwheel_chest_yaw - self.facing_yaw);
-            self.facing_yaw = wrap_pi(self.facing_yaw + yaw_delta.clamp(-yaw_rate * dt, yaw_rate * dt));
-            if telem.torso_up_dot < -0.72 {
-                self.cartwheel_inverted = true;
             }
 
             let cart_dir = Vector::from(self.cartwheel_travel_dir);
@@ -2688,10 +2692,12 @@ impl ParkourWorld {
             let mut any_hand_anchored = false;
             let mut anchor_y_sum = 0.0_f32;
             let mut anchor_count = 0_usize;
+            let mut hand_clears = [1.0_f32; 2];
             for (k, part) in [BodyPart::LeftForearm, BodyPart::RightForearm].into_iter().enumerate() {
                 let palm = self.distal_point(part, vector![0.0, -0.17, 0.0]);
                 let gy = self.sample_surface_y(palm.x, palm.y + 0.35, palm.z, 2.0);
                 let clear = palm.y - gy;
+                hand_clears[k] = clear;
                 let sh_local = point![if k == 0 { -0.21 } else { 0.21 }, 0.16, 0.0];
                 let sh_world = torso_iso.transform_point(&sh_local).coords;
                 let fh = self.part_handle(part);
@@ -2703,10 +2709,10 @@ impl ParkourWorld {
 
                 if let Some(a) = self.cartwheel_hand_anchor[k] {
                     let sh_dist = (sh_world - vector![a[0], a[1], a[2]]).norm();
-                    if clear > 0.15 || sh_dist > 0.62 || taking_off {
+                    if clear > 0.16 || sh_dist > 0.64 || taking_off {
                         self.cartwheel_hand_anchor[k] = None;
                     }
-                } else if !grounded_lunge && clear <= 0.13 && !taking_off {
+                } else if !grounded_lunge && clear <= 0.135 && !taking_off {
                     self.cartwheel_hand_anchor[k] = Some([palm.x, gy, palm.z]);
                 }
 
@@ -2718,60 +2724,109 @@ impl ParkourWorld {
                     let err = vector![a[0] - palm.x, 0.0, a[2] - palm.z];
                     // Stable explicit spring-damper on the light 1.8 kg forearm (c*dt/m < 0.8 -> zero chatter!)
                     let farm_f = vector![
-                        err.x * 750.0 - hv.x * 155.0,
+                        err.x * 1350.0 - hv.x * 175.0,
                         0.0,
-                        err.z * 750.0 - hv.z * 155.0
+                        err.z * 1350.0 - hv.z * 175.0
                     ]
-                    .cap_magnitude(700.0);
+                    .cap_magnitude(1100.0);
                     self.rigid_body_set[fh].add_force_at_point(farm_f, Point::from(palm), true);
                     // Strong reaction force carried through the straight arm into the heavy torso+pelvis (32 kg)
                     let core_f = vector![
-                        err.x * 2600.0 - hv.x * 380.0,
+                        err.x * 3200.0 - hv.x * 420.0,
                         0.0,
-                        err.z * 2600.0 - hv.z * 380.0
+                        err.z * 3200.0 - hv.z * 420.0
                     ]
-                    .cap_magnitude(1400.0);
+                    .cap_magnitude(1750.0);
                     self.rigid_body_set[torso_h].add_force(core_f * 0.55, true);
                     self.rigid_body_set[pelvis_h].add_force(core_f * 0.45, true);
                 }
             }
 
+            // Front cartwheel (bending): keep torso facing straight forward until the SECOND hand
+            // is put down on the ground, then rotate smoothly sideways into the cartwheel plane!
+            if self.cartwheel_from_bend && !self.cartwheel_bend_turn_ready {
+                let lead_k = if self.cartwheel_roll_sign >= 0.0 { 0 } else { 1 };
+                let second_k = 1 - lead_k;
+                let lead_down = self.ground_hands[lead_k].is_some_and(|h| h.planted)
+                    || self.cartwheel_hand_anchor[lead_k].is_some()
+                    || hand_clears[lead_k] <= 0.14;
+                let second_down = lead_down
+                    && (self.ground_hands[second_k].is_some_and(|h| h.planted)
+                        || (self.cartwheel_hand_anchor[second_k].is_some() && telem.torso_up_dot < -0.65)
+                        || (hand_clears[second_k] <= 0.13 && telem.torso_up_dot < -0.70));
+                if second_down {
+                    self.cartwheel_bend_turn_ready = true;
+                }
+            }
+            let bend_pre_turn = self.cartwheel_from_bend && !self.cartwheel_bend_turn_ready;
+
+            let travel_yaw = (-cart_dir.x).atan2(-cart_dir.z);
+            let target_facing_yaw = if bend_pre_turn { travel_yaw } else { self.cartwheel_chest_yaw };
+            let yaw_rate = if self.cartwheel_from_bend {
+                if bend_pre_turn { 16.0 } else { 24.0 }
+            } else if move_mag > 0.30 || telem.speed_horiz > 1.4 {
+                20.0
+            } else {
+                16.0
+            };
+            let yaw_delta = wrap_pi(target_facing_yaw - self.facing_yaw);
+            self.facing_yaw = wrap_pi(self.facing_yaw + yaw_delta.clamp(-yaw_rate * dt, yaw_rate * dt));
+            if telem.torso_up_dot < -0.72 {
+                self.cartwheel_inverted = true;
+            }
+
             // Realistic cartwheel CoM trajectory: keep 0.81m on standing lunge entry so feet don't
-            // slide, and stack cleanly to 0.85-0.91m in handstand (head >= 0.40m, legs clear floor).
+            // slide, and stack cleanly to 0.86-0.89m in handstand so both palms plant firmly with
+            // slight bend while keeping the head/hair clearly off the concrete floor!
             let stacked_handstand = hands_on_floor || any_hand_anchored || telem.torso_up_dot <= -0.35;
             let target_cart_h = if grounded_lunge && !from_run {
                 0.81
             } else if from_run {
-                if stacked_handstand { 0.89 } else { 0.83 }
-            } else if telem.torso_up_dot > 0.15 {
-                0.85
+                if self.cartwheel_from_bend {
+                    if stacked_handstand { 0.85 } else { 0.79 }
+                } else if stacked_handstand {
+                    0.89
+                } else {
+                    0.83
+                }
+            } else if stacked_handstand {
+                0.87
             } else {
-                0.85
+                0.84
             };
             let cart_support =
                 (870.0 + (target_cart_h - pelvis_h_above) * 3200.0 - avg_vy * 480.0)
                     .clamp(0.0, 2350.0);
 
-            let head_clear_thresh = if stacked_handstand { 0.52 } else { 0.48 };
+            let head_clear_thresh = if stacked_handstand { 0.51 } else { 0.47 };
             let head_clearance_push = if head_h_above < head_clear_thresh {
-                ((head_clear_thresh - head_h_above) * 3600.0 - torso_linvel.y * 230.0)
-                    .clamp(0.0, 1900.0)
+                ((head_clear_thresh - head_h_above) * 3800.0 - torso_linvel.y * 230.0)
+                    .clamp(0.0, 1950.0)
             } else {
                 0.0
             };
 
             // Singularity-free chest alignment around the spine axis (`local_up`):
-            // for forward-bend cartwheels, aligning pelvis and torso independently prevents the
-            // lighter torso from overshooting past 90 deg sideways so both shoulders stay strictly
-            // in-line front-and-back along the center travel line!
+            // - During `bend_pre_turn` (before the second hand is put down), align the RIGHT-SHOULDER
+            //   axis (`rot * +X`) to `cart_dir x Y`, which stays strictly orthogonal to `local_up`
+            //   through the entire 0 -> 180 deg forward bend with ZERO 180-deg pole flip at up.y = 0!
+            // - Once the second hand touches down (`!bend_pre_turn`), align chest front (`rot * -Z`)
+            //   to `side_chest_fwd` so the torso and hips smoothly pivot 90 deg sideways over the hands!
             let local_up = pelvis_iso.rotation * Vector::y();
-            let chest_fwd = vector![-self.cartwheel_chest_yaw.sin(), 0.0, -self.cartwheel_chest_yaw.cos()];
+            let side_chest_fwd = vector![-self.cartwheel_chest_yaw.sin(), 0.0, -self.cartwheel_chest_yaw.cos()];
+            let initial_right = cart_dir.cross(&Vector::y());
+            let allow_spin_while_planted = self.cartwheel_from_bend;
             let align_spin = |rot: &Rotation<Real>, up: Vector<Real>, angvel: Vector<Real>, yk: f32, ycap: f32, kd: f32| -> Vector<Real> {
-                let want_raw = chest_fwd - up * chest_fwd.dot(&up);
+                let (want_vec, local_axis) = if bend_pre_turn {
+                    (initial_right, Vector::x())
+                } else {
+                    (side_chest_fwd, -Vector::z())
+                };
+                let want_raw = want_vec - up * want_vec.dot(&up);
                 let spin_rate = angvel.dot(&up);
-                if !any_hand_anchored && !hands_on_floor && want_raw.norm_squared() > 0.04 {
+                if (allow_spin_while_planted || (!any_hand_anchored && !hands_on_floor)) && want_raw.norm_squared() > 0.04 {
                     let want = want_raw.normalize();
-                    let now = rot * (-Vector::z());
+                    let now = rot * local_axis;
                     let err = now.cross(&want).dot(&up).atan2(now.dot(&want));
                     up * (err * yk - spin_rate * kd).clamp(-ycap, ycap)
                 } else if any_hand_anchored || hands_on_floor {
@@ -2780,21 +2835,32 @@ impl ParkourWorld {
                     Vector::zeros()
                 }
             };
+            let torso_up = torso_iso.rotation * Vector::y();
+            let torso_angvel = *self.rigid_body_set[torso_h].angvel();
             let (pelvis_yaw_t, torso_yaw_t) = if self.cartwheel_from_bend {
-                let (yk, ycap) = if grounded_lunge && !from_run {
-                    (380.0, 380.0)
+                if bend_pre_turn {
+                    let (yk, ycap, kd) = (380.0, 380.0, 30.0);
+                    (
+                        align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk * 0.72, ycap * 0.72, kd),
+                        align_spin(&torso_iso.rotation, torso_up, torso_angvel, yk * 0.40, ycap * 0.40, kd),
+                    )
                 } else {
-                    (640.0, 640.0)
-                };
-                let torso_up = torso_iso.rotation * Vector::y();
-                let torso_angvel = *self.rigid_body_set[torso_h].angvel();
+                    let (yk, ycap, kd) = (640.0, 640.0, 26.0);
+                    let (ps, ts) = if any_hand_anchored { (0.85, 0.25) } else { (0.78, 0.48) };
+                    (
+                        align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk * ps, ycap * ps, kd),
+                        align_spin(&torso_iso.rotation, torso_up, torso_angvel, yk * ts, ycap * ts, kd),
+                    )
+                }
+            } else if from_run {
+                let (yk, ycap) = (440.0, 460.0);
                 (
-                    align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk * 0.72, ycap * 0.72, 28.0),
-                    align_spin(&torso_iso.rotation, torso_up, torso_angvel, yk * 0.42, ycap * 0.42, 28.0),
+                    align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk * 0.70, ycap * 0.70, 34.0),
+                    align_spin(&torso_iso.rotation, torso_up, torso_angvel, yk * 0.44, ycap * 0.44, 34.0),
                 )
             } else {
-                let (yk, ycap) = if from_run { (560.0, 580.0) } else { (150.0, 170.0) };
-                let t = align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk, ycap, 22.0);
+                let (yk, ycap) = (160.0, 180.0);
+                let t = align_spin(&pelvis_iso.rotation, local_up, pelvis_angvel, yk, ycap, 24.0);
                 (t * 0.65, t * 0.35)
             };
 
@@ -2802,7 +2868,7 @@ impl ParkourWorld {
             // onto its feet, actively stand upright instead of tumbling into a second cartwheel.
             let should_finish = self.cartwheel_inverted && (running_cartwheel || !wants_bend_down);
             let finishing_cartwheel =
-                should_finish && !telem.hands_grounded && !any_hand_anchored && telem.torso_up_dot > 0.12;
+                should_finish && !telem.hands_grounded && !any_hand_anchored && telem.torso_up_dot > 0.16;
             let step_out = finishing_cartwheel
                 || (should_finish && !hands_on_floor && !any_hand_anchored && telem.torso_up_dot > -0.10);
 
@@ -2840,7 +2906,7 @@ impl ParkourWorld {
             };
 
             let desired_speed = if step_out {
-                if from_run { 2.6 } else { 0.8 }
+                if running_cartwheel { 2.4 } else { 0.4 }
             } else if any_hand_anchored || hands_on_floor {
                 // Match pelvis horizontal travel strictly to `ω * L_eff` so anchored palms see ~0 shear!
                 let cur_w = pelvis_angvel.dot(&wheel_axis).max(2.5);
@@ -2859,7 +2925,9 @@ impl ParkourWorld {
             };
             // While palms are anchored on the floor, let the palm reaction force + wheel torque
             // carry the hips cleanly over the stationary hands instead of pushing horizontally against them!
-            let gain = if grounded_lunge {
+            let gain = if step_out && !running_cartwheel {
+                260.0
+            } else if grounded_lunge {
                 if from_run { 240.0 } else { 115.0 }
             } else if any_hand_anchored {
                 90.0
@@ -2870,7 +2938,9 @@ impl ParkourWorld {
             } else {
                 185.0
             };
-            let cap = if grounded_lunge {
+            let cap = if step_out && !running_cartwheel {
+                520.0
+            } else if grounded_lunge {
                 if from_run { 540.0 } else { 260.0 }
             } else if any_hand_anchored {
                 240.0
@@ -2893,28 +2963,32 @@ impl ParkourWorld {
             let cur_wheel_w = pelvis_angvel.dot(&wheel_axis);
             let w_cap = if !hands_on_floor && from_run { 480.0 } else { 420.0 };
             let wheel_torque = if finishing_cartwheel {
-                (local_up.cross(&Vector::y()) * 380.0 - pelvis_angvel * 34.0).cap_magnitude(440.0)
+                (local_up.cross(&Vector::y()) * 340.0 - pelvis_angvel * 32.0).cap_magnitude(440.0)
             } else {
                 wheel_axis * ((desired_wheel_w - cur_wheel_w) * 170.0).clamp(-w_cap, w_cap)
             };
 
-            // Stack the lower body into the vertical cartwheel plane (straight over or slightly
-            // forward on the chest side of the hands, never trailing behind the back!).
-            // `local_up.cross(&chest_fwd)` is strictly orthogonal to both `local_up` and `wheel_axis`
-            // so it corrects sagittal plane lean without interfering with wheeling or chest yaw.
-            let inv_w = (-local_up.y).clamp(0.0, 1.0);
-            let target_plane_dot = if self.cartwheel_from_bend { -0.16 } else { -0.11 } * inv_w;
-            let plane_err = target_plane_dot - local_up.dot(&chest_fwd);
-            let tilt_axis = local_up.cross(&chest_fwd);
-            let plane_t = if !finishing_cartwheel && tilt_axis.norm_squared() > 0.16 && telem.torso_up_dot < 0.50 {
+            // Stack and tilt the shoulder->hips->legs line slightly forward toward the chest side
+            // (+chest_fwd, right in side view) once in the sideways cartwheel plane!
+            let inv_w = ((0.35 - local_up.y) / 1.15).clamp(0.0, 1.0);
+            let target_plane_dot = if bend_pre_turn {
+                0.0
+            } else if self.cartwheel_from_bend {
+                -0.21 * inv_w
+            } else {
+                -0.22 * inv_w
+            };
+            let plane_err = target_plane_dot - local_up.dot(&side_chest_fwd);
+            let tilt_axis = local_up.cross(&side_chest_fwd);
+            let plane_t = if !finishing_cartwheel && !bend_pre_turn && tilt_axis.norm_squared() > 0.16 && telem.torso_up_dot < 0.55 {
                 let ax = tilt_axis.normalize();
                 let tw = pelvis_angvel.dot(&ax);
-                let gain_p = if any_hand_anchored || hands_on_floor || inv_w > 0.35 {
-                    if self.cartwheel_from_bend { 340.0 } else { 270.0 }
+                let gain_p = if any_hand_anchored || hands_on_floor || inv_w > 0.30 {
+                    if self.cartwheel_from_bend { 380.0 } else { 320.0 }
                 } else {
-                    180.0
+                    210.0
                 };
-                ax * (plane_err * gain_p - tw * 32.0).clamp(-340.0, 340.0)
+                ax * (plane_err * gain_p - tw * 32.0).clamp(-400.0, 400.0)
             } else {
                 Vector::zeros()
             };
@@ -2957,6 +3031,7 @@ impl ParkourWorld {
                 if finishing_cartwheel && telem.feet_grounded && telem.torso_up_dot > 0.60 {
                     self.cartwheel_active = false;
                     self.cartwheel_from_bend = false;
+                    self.cartwheel_bend_turn_ready = false;
                     self.cartwheel_hand_anchor = [None; 2];
                 }
             }
@@ -3013,7 +3088,7 @@ impl ParkourWorld {
                 // vertical distance to the lowest palm so palms lift off upward with zero skid!
                 let hand_lever = (pelvis_iso.translation.vector.y - telem.ground_y - 0.06).clamp(0.70, 0.88);
                 let cur_fwd = pelvis_linvel.dot(&cart_dir).clamp(4.8, 6.4);
-                let snap_v = cart_dir * cur_fwd + Vector::y() * 2.05;
+                let snap_v = cart_dir * cur_fwd + Vector::y() * 1.50;
                 let snap_w = wheel_axis * (cur_fwd / hand_lever).clamp(6.4, 8.8);
                 self.takeoff_drive = TakeoffDrive {
                     remaining: 0.044,
@@ -3022,9 +3097,9 @@ impl ParkourWorld {
                     drive_angvel: true,
                 };
                 self.cartwheel_active = false;
-                self.cartwheel_from_bend = false;
-                self.cartwheel_snapdown_timer = 0.36;
-                self.cartwheel_rebound_timer = 0.70;
+                self.cartwheel_bend_turn_ready = false;
+                self.cartwheel_snapdown_timer = 0.48;
+                self.cartwheel_rebound_timer = 0.78;
                 self.cartwheel_rebound_queued = true;
                 self.cartwheel_queued_twist = if input.head_turn.abs() > 0.1 {
                     input.head_turn
@@ -3055,9 +3130,25 @@ impl ParkourWorld {
             // positional palm anchors during the initial hand push-off window so palms lift cleanly
             // without sliding, while never stalling a late grazing hand).
             let local_up = pelvis_iso.rotation * Vector::y();
+            let torso_up = torso_iso.rotation * Vector::y();
+            let torso_angvel = *self.rigid_body_set[torso_h].angvel();
+            let side_chest_fwd =
+                vector![-self.cartwheel_chest_yaw.sin(), 0.0, -self.cartwheel_chest_yaw.cos()];
+            let snap_yaw_t = |rot: &Rotation<Real>, up: Vector<Real>, angvel: Vector<Real>, yk: f32, ycap: f32| -> Vector<Real> {
+                let want_raw = side_chest_fwd - up * side_chest_fwd.dot(&up);
+                if want_raw.norm_squared() > 0.04 {
+                    let want = want_raw.normalize();
+                    let now = rot * (-Vector::z());
+                    let err = now.cross(&want).dot(&up).atan2(now.dot(&want));
+                    let spin_rate = angvel.dot(&up);
+                    up * (err * yk - spin_rate * 26.0).clamp(-ycap, ycap)
+                } else {
+                    Vector::zeros()
+                }
+            };
             let min_palm_clear =
                 telem.left_hand_pos[1].min(telem.right_hand_pos[1]) - telem.ground_y;
-            if telem.hands_grounded && min_palm_clear <= 0.09 && self.cartwheel_snapdown_timer > 0.25 {
+            if telem.hands_grounded && min_palm_clear <= 0.09 && self.cartwheel_snapdown_timer > 0.37 {
                 for (k, part) in [BodyPart::LeftForearm, BodyPart::RightForearm].into_iter().enumerate() {
                     let palm = self.distal_point(part, vector![0.0, -0.17, 0.0]);
                     let gy = self.sample_surface_y(palm.x, palm.y + 0.35, palm.z, 2.0);
@@ -3090,42 +3181,60 @@ impl ParkourWorld {
                 let desired_w = (cur_fwd / hand_lever).clamp(6.0, 8.6);
                 let cur_w = pelvis_angvel.dot(&wheel_axis);
                 let wt = wheel_axis * ((desired_w - cur_w) * 155.0).clamp(-380.0, 380.0);
+                let (py_k, ty_k) = if self.cartwheel_from_bend { (460.0, 340.0) } else { (0.0, 0.0) };
+                let py_t = snap_yaw_t(&pelvis_iso.rotation, local_up, pelvis_angvel, py_k, py_k);
+                let ty_t = snap_yaw_t(&torso_iso.rotation, torso_up, torso_angvel, ty_k, ty_k);
                 let fwd_f = cart_dir * ((5.8 - cur_fwd) * 240.0).clamp(-200.0, 520.0);
                 let head_h_above = self.rigid_body_set[head_h].position().translation.vector.y - telem.ground_y;
-                let head_clear_y = if head_h_above < 0.48 {
-                    ((0.48 - head_h_above) * 3000.0 - torso_linvel.y * 200.0).clamp(0.0, 1400.0)
+                let head_clear_y = if head_h_above < 0.52 {
+                    ((0.52 - head_h_above) * 3400.0 - torso_linvel.y * 220.0).clamp(0.0, 1600.0)
                 } else {
                     0.0
                 };
                 self.rigid_body_set[pelvis_h].add_force(vector![fwd_f.x * 0.78, head_clear_y * 0.30, fwd_f.z * 0.78], true);
                 self.rigid_body_set[torso_h].add_force(vector![fwd_f.x * 0.22, head_clear_y * 0.70, fwd_f.z * 0.22], true);
-                self.rigid_body_set[pelvis_h].add_torque(wt * 0.65, true);
-                self.rigid_body_set[torso_h].add_torque(wt * 0.35, true);
+                self.rigid_body_set[pelvis_h].add_torque(wt * 0.65 + py_t, true);
+                self.rigid_body_set[torso_h].add_torque(wt * 0.35 + ty_t, true);
             } else {
                 self.cartwheel_hand_anchor = [None; 2];
-                if telem.torso_up_dot < 0.72 {
-                    let desired_w = 17.4;
+                // Complete sideways chest alignment around spine axis during snap-down so bend-entry
+                // cartwheels finish their quarter-turn into the Cart-Full punch without flipping front-facing.
+                let (py_k, ty_k) = if self.cartwheel_from_bend { (185.0, 105.0) } else { (135.0, 55.0) };
+                let py_t = snap_yaw_t(&pelvis_iso.rotation, local_up, pelvis_angvel, py_k, py_k);
+                let ty_t = snap_yaw_t(&torso_iso.rotation, torso_up, torso_angvel, ty_k, ty_k);
+                if telem.torso_up_dot < 0.65 {
+                    let desired_w = if telem.torso_up_dot > 0.25 {
+                        (17.4 - (telem.torso_up_dot - 0.25) * 18.0).max(8.5)
+                    } else {
+                        17.4
+                    };
                     let cur_w = pelvis_angvel.dot(&wheel_axis);
                     let wt = wheel_axis * ((desired_w - cur_w) * 205.0).clamp(-505.0, 505.0);
-                    self.rigid_body_set[pelvis_h].add_torque(wt * 0.65, true);
-                    self.rigid_body_set[torso_h].add_torque(wt * 0.35, true);
+                    self.rigid_body_set[pelvis_h].add_torque(wt * 0.65 + py_t, true);
+                    self.rigid_body_set[torso_h].add_torque(wt * 0.35 + ty_t, true);
                 } else {
                     // Feet approaching concrete: stabilize upright so both soles plant solidly together
-                    let align_t = local_up.cross(&Vector::y()) * 300.0 - pelvis_angvel * 24.0;
-                    self.rigid_body_set[pelvis_h].add_torque(align_t * 0.65, true);
-                    self.rigid_body_set[torso_h].add_torque(align_t * 0.35, true);
+                    let align_t = local_up.cross(&Vector::y()) * 320.0 - pelvis_angvel * 42.0;
+                    self.rigid_body_set[pelvis_h].add_torque(align_t * 0.65 + py_t, true);
+                    self.rigid_body_set[torso_h].add_torque(align_t * 0.35 + ty_t, true);
                 }
             }
 
             let support = self.foot_support();
-            let both_feet_down = (support.clearance[0] <= 0.22 && support.clearance[1] <= 0.22)
-                || (telem.feet_grounded && support.count() >= 2);
-            if (both_feet_down && telem.torso_up_dot > 0.35)
-                || (telem.feet_grounded && telem.torso_up_dot > 0.55)
-            {
+            let both_feet_planted = telem.feet_grounded
+                && support.clearance[0] <= 0.08
+                && support.clearance[1] <= 0.08;
+            let late_single_catch = self.cartwheel_snapdown_timer <= 0.06
+                && telem.feet_grounded
+                && support.clearance[0].min(support.clearance[1]) <= 0.045
+                && support.clearance[0].max(support.clearance[1]) <= 0.14
+                && telem.torso_up_dot > 0.65;
+            if (both_feet_planted && telem.torso_up_dot > 0.40) || late_single_catch {
                 self.cartwheel_snapdown_timer = 0.0;
                 if self.cartwheel_rebound_queued || input.push_off {
-                    self.cartwheel_punch_timer = 0.045;
+                    self.cartwheel_punch_timer = 0.050;
+                } else {
+                    self.cartwheel_from_bend = false;
                 }
             }
         } else if self.cartwheel_rebound_timer > 0.0
@@ -3137,10 +3246,11 @@ impl ParkourWorld {
                 self.cartwheel_queued_twist = input.head_turn;
             }
             let support = self.foot_support();
-            let both_feet_down = (support.clearance[0] <= 0.22 && support.clearance[1] <= 0.22)
-                || (telem.feet_grounded && support.count() >= 2);
-            if both_feet_down && telem.torso_up_dot > 0.35 && (self.cartwheel_rebound_queued || push_triggered) {
-                self.cartwheel_punch_timer = 0.045;
+            let both_feet_planted = telem.feet_grounded
+                && support.clearance[0] <= 0.08
+                && support.clearance[1] <= 0.08;
+            if both_feet_planted && telem.torso_up_dot > 0.40 && (self.cartwheel_rebound_queued || push_triggered) {
+                self.cartwheel_punch_timer = 0.050;
                 self.cartwheel_rebound_queued = true;
             }
         }
@@ -3155,10 +3265,13 @@ impl ParkourWorld {
             let yd = wrap_pi(punch_yaw - self.facing_yaw);
             self.facing_yaw = wrap_pi(self.facing_yaw + yd.clamp(-14.0 * dt, 14.0 * dt));
 
-            // Absorb on BOTH planted feet (zero slide, athletic squat ~0.82m) before explosive takeoff!
+            // Absorb on BOTH planted feet (zero slide, athletic squat ~0.78m) then extend upward
+            // against the floor (~0.90m) right before explosive takeoff!
+            let extending = self.cartwheel_punch_timer <= 0.018;
+            let target_h = if extending { 0.90 } else { 0.78 };
             let pelvis_h_above = pelvis_iso.translation.vector.y - telem.ground_y;
             let avg_vy = pelvis_linvel.y * 0.6 + torso_linvel.y * 0.4;
-            let punch_support = (920.0 + (0.82 - pelvis_h_above) * 3200.0 - avg_vy * 620.0).clamp(0.0, 3600.0);
+            let punch_support = (920.0 + (target_h - pelvis_h_above) * 3200.0 - avg_vy * 620.0).clamp(0.0, 3800.0);
             let local_up = pelvis_iso.rotation * Vector::y();
             let punch_up_t = local_up.cross(&Vector::y()) * 340.0 - pelvis_angvel * 28.0;
             self.rigid_body_set[pelvis_h].add_force(vector![0.0, punch_support * 0.6, 0.0], true);
@@ -3180,7 +3293,7 @@ impl ParkourWorld {
                 let speed_bonus = (telem.speed_horiz * 0.08).min(0.30);
                 // Human-scale explosive two-foot block jump: converts cartwheel travel into height (~2.14m)
                 // so the athlete rises vertically into the Full Twist and sticks the landing on the spot!
-                let launch_vy = (5.22 + speed_bonus) * self.push_effort();
+                let launch_vy = (5.30 + speed_bonus) * self.push_effort();
                 let fwd_launch = 1.08 + speed_bonus * 0.20;
                 let twist_sign = if self.cartwheel_queued_twist.abs() > 0.1 {
                     -self.cartwheel_queued_twist.signum()
@@ -3190,8 +3303,8 @@ impl ParkourWorld {
                 // Launch with strong flip momentum around wheel_axis and modest world-Y spin so
                 // the engine's real Fröhlich tilt-twist (steer_twist) drives the Full Twist during
                 // the wrap and stops the twist cleanly the moment the athlete opens for landing!
-                let launch_angvel = wheel_axis * 5.27
-                    + Vector::y() * (twist_sign * 2.15)
+                let launch_angvel = wheel_axis * 5.58
+                    + Vector::y() * (twist_sign * 2.48)
                     + chest_dir * 0.14;
                 let target_v = cart_dir * fwd_launch + Vector::y() * launch_vy;
 
@@ -3203,6 +3316,7 @@ impl ParkourWorld {
                 };
                 self.trick_flight = true;
                 self.cartwheel_full_flight = true;
+                self.cartwheel_from_bend = false;
                 self.cartwheel_rebound_timer = 0.0;
                 self.cartwheel_rebound_queued = false;
                 self.foot_push_cooldown = 0.35;
@@ -4569,7 +4683,8 @@ impl ParkourWorld {
             in_cartwheel_rebound: self.cartwheel_snapdown_timer > 0.0
                 || self.cartwheel_punch_timer > 0.0
                 || (self.cartwheel_rebound_timer > 0.0 && self.cartwheel_rebound_queued)
-                || (self.takeoff_drive.remaining > 0.0 && self.cartwheel_full_flight),
+                || (self.cartwheel_full_flight
+                    && (self.takeoff_drive.remaining > 0.0 || pelvis_rb.linvel().y > 1.0)),
         }
     }
 

@@ -737,6 +737,7 @@ impl ParkourWorld {
         let off_the_hands = self.recent_hand_plant_timer > 0.0 && self.compute_com_state().1.y > -1.5;
         planting_hands
             || off_the_hands
+            || (self.cartwheel_active && !self.trunk_on_floor())
             || self.cartwheel_snapdown_timer > 0.0
             || self.cartwheel_punch_timer > 0.0
             || (self.cartwheel_rebound_timer > 0.0 && self.cartwheel_rebound_queued)
@@ -839,9 +840,10 @@ impl ParkourWorld {
             return trick * smoothstep((0.35 - height) / 0.25);
         }
         let (_, vel) = self.compute_com_state();
-        let coming_down = if self.fall.air_time > 0.2 { (-vel.y - 0.5).clamp(0.0, 1.0) } else { 0.0 };
+        let air_w = smoothstep((self.fall.air_time - 0.12) / 0.16);
+        let coming_down = air_w * (-vel.y - 0.5).clamp(0.0, 1.0);
         let landed = (self.fall.landing_watch / 0.15).min(1.0);
-        coming_down.max(landed).max(trick) * smoothstep((0.35 - height) / 0.25)
+        coming_down.max(landed).max(trick) * smoothstep((0.55 - height) / 0.45)
     }
 
     /// Nobody stops dead on landing at a run. With the stick let go, the legs take the speed out of

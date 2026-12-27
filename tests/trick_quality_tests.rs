@@ -617,8 +617,8 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
         assert!(tl <= tr + 0.02, "{name}: left hand must plant first before right hand (tL={tl:.2}, tR={tr:.2})");
         assert!(l.x.abs() < 0.22, "{name}: left hand should plant close to center line (L.x={:+.2}m)", l.x);
         assert!(
-            (0.22..=0.50).contains(&fwd_sep),
-            "{name}: right hand should plant ~1 foot straight forward of left hand (fwd={fwd_sep:.2}m)"
+            (0.36..=0.55).contains(&fwd_sep),
+            "{name}: right hand should plant clearly further forward of left hand (fwd={fwd_sep:.2}m)"
         );
         assert!(
             dx < 0.14 && angle_deg <= 22.0,
@@ -627,7 +627,8 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
     }
 
     // 2. Sequential Cart-Full from forward bending (W -> I+O -> 2+Space -> Q+Shift):
-    //    lead left hand plants close to center with flat downward palm and zero slide.
+    //    lead left hand plants close to center and right hand plants clearly further forward,
+    //    both with flat downward palms and zero slide.
     {
         let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
         let mut d = TrickDetector::new(80.0);
@@ -635,6 +636,7 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
         let mut max_vis_slide = 0.0_f32;
         let mut min_palm_down = 1.0_f32;
         let mut lead_plant: Option<Vec3> = None;
+        let mut trail_plant: Option<Vec3> = None;
 
         for i in 0..210 {
             let t = i as f32 * DT;
@@ -662,6 +664,9 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
                     if lead_plant.is_none() && k == 0 {
                         lead_plant = Some(p);
                     }
+                    if trail_plant.is_none() && k == 1 {
+                        trail_plant = Some(p);
+                    }
                     if let Some(a) = vis_anchor[k] {
                         max_vis_slide = max_vis_slide.max((p.x - a.x).hypot(p.z - a.z));
                     } else {
@@ -676,15 +681,22 @@ fn bending_cartwheel_places_hands_front_and_back_with_flat_stationary_palms() {
         let tricks: Vec<_> = d.completed_history.iter().map(|c| c.trick.clone()).collect();
         let end_up = w.compute_telemetry().torso_up_dot;
         let lp = lead_plant.expect("lead left hand must plant in Cart-Full from bending");
+        let rp = trail_plant.expect("trailing right hand must plant in Cart-Full from bending");
+        let fwd_sep = lp.z - rp.z;
+        let dx = (rp.x - lp.x).abs();
         println!(
-            "[bend-cartfull] tricks={tricks:?}, end_up={end_up:+.2}, palm_down={min_palm_down:+.2}, vis_slide={:.1}cm, lead_L=({:+.2},{:+.2})",
-            max_vis_slide * 100.0, lp.x, lp.z
+            "[bend-cartfull] tricks={tricks:?}, end_up={end_up:+.2}, palm_down={min_palm_down:+.2}, vis_slide={:.1}cm, lead_L=({:+.2},{:+.2}), trail_R=({:+.2},{:+.2}), fwd={fwd_sep:.2}m, dx={dx:.2}m",
+            max_vis_slide * 100.0, lp.x, lp.z, rp.x, rp.z
         );
         assert!(tricks.contains(&RecognizedTrick::CartFull), "must recognize CartFull (got {tricks:?})");
         assert!(end_up > 0.85, "must stick upright landing (end_up={end_up:.2})");
         assert!(min_palm_down >= 0.90, "planted palm must face the ground ({min_palm_down:+.2})");
         assert!(max_vis_slide < 0.05, "planted hand must not slide ({:.1} cm)", max_vis_slide * 100.0);
         assert!(lp.x.abs() < 0.16, "lead left hand must plant near the center line (L.x={:+.2}m)", lp.x);
+        assert!(
+            (0.34..=0.55).contains(&fwd_sep) && dx < 0.14,
+            "trailing right hand must plant clearly further forward inline with left hand (fwd={fwd_sep:.2}m, dx={dx:.2}m)"
+        );
     }
 }
 
@@ -1047,6 +1059,8 @@ fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
         let mut max_arm_rot = 0.0_f32;
         let mut max_wrist_rot = 0.0_f32;
 
+        let mut max_hand_f = 0usize;
+        let mut max_arm_f = 0usize;
         for i in 0..frames {
             let t = i as f32 * DT;
             let _ = w.step(DT, input_fn(t));
@@ -1054,11 +1068,19 @@ fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
             let j = pose.joints();
             if let (Some(pj), Some(pr)) = (prev_j, prev_rot) {
                 for b in [8usize, 12usize] {
-                    max_hand_jump = max_hand_jump.max((j[b] - pj[b]).length());
+                    let dj = (j[b] - pj[b]).length();
+                    if dj > max_hand_jump {
+                        max_hand_jump = dj;
+                        max_hand_f = i;
+                    }
                     max_wrist_rot = max_wrist_rot.max(pr[b].angle_between(pose.rot[b]).to_degrees());
                 }
                 for b in [6usize, 7, 10, 11] {
-                    max_arm_rot = max_arm_rot.max(pr[b].angle_between(pose.rot[b]).to_degrees());
+                    let da = pr[b].angle_between(pose.rot[b]).to_degrees();
+                    if da > max_arm_rot {
+                        max_arm_rot = da;
+                        max_arm_f = i;
+                    }
                 }
                 for b in [15usize, 16, 19, 20] {
                     max_foot_jump = max_foot_jump.max((j[b] - pj[b]).length());
@@ -1069,7 +1091,7 @@ fn cartwheel_and_cartfull_motions_have_no_limb_teleports_or_wrist_flips() {
         }
 
         println!(
-            "[continuity] {name}: hand_jump={:.1}cm, foot_jump={:.1}cm, arm_rot={:.1}deg, wrist_rot={:.1}deg",
+            "[continuity] {name}: hand_jump={:.1}cm@f{max_hand_f}, foot_jump={:.1}cm, arm_rot={:.1}deg@f{max_arm_f}, wrist_rot={:.1}deg",
             max_hand_jump * 100.0,
             max_foot_jump * 100.0,
             max_arm_rot,
@@ -1357,5 +1379,501 @@ fn cart_full_completes_reliably_across_41_perturbed_starts() {
     assert_eq!(passed, total, "Cart-Full must be recognised in all 41 perturbed starts ({passed}/{total})");
 }
 
+#[test]
+fn cartwheel_elbows_bend_forward_only_after_planting_and_body_tilts_forward() {
+    let cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 3] = [
+        (
+            "stand_roll_left",
+            100,
+            Box::new(|t| {
+                if t < 0.75 { LimbInput { torso_roll: -1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "stand_bend_fwd",
+            100,
+            Box::new(|t| {
+                if t < 0.80 { LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+        (
+            "run_roll_left",
+            110,
+            Box::new(|t| {
+                if t < 0.35 { LimbInput { move_dir: [0.0, 1.0], ..Default::default() } }
+                else if t < 0.85 { LimbInput { move_dir: [0.0, 1.0], torso_roll: -1.0, arm_raise: -1.0, ..Default::default() } }
+                else { LimbInput::default() }
+            }),
+        ),
+    ];
+
+    for (name, frames, input_fn) in cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut elbow_fwd_dots = Vec::new();
+        let mut max_pre_plant_bend = 0.0_f32;
+        let mut ever_planted = [false; 2];
+        let mut best_pel_fwd = f32::NEG_INFINITY;
+        let mut best_feet_fwd = f32::NEG_INFINITY;
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let telem = w.step(DT, input_fn(t));
+            let pose = w.rendered_bones();
+            let j = pose.joints();
+            let chest_fwd = pose.rot[2] * Vec3::NEG_Z;
+            let chest_fwd_h = Vec3::new(chest_fwd.x, 0.0, chest_fwd.z).normalize_or(Vec3::X);
+
+            if w.cartwheel_active && telem.torso_up_dot < 0.15 {
+                for (k, (r, m, e)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
+                    let u = (j[m] - j[r]).normalize_or(Vec3::NEG_Y);
+                    let l = (j[e] - j[m]).normalize_or(Vec3::NEG_Y);
+                    let bend = u.dot(l).clamp(-1.0, 1.0).acos().to_degrees();
+                    if j[e].y < 0.095 {
+                        ever_planted[k] = true;
+                        if bend > 12.0 {
+                            let off = (j[m] - 0.5 * (j[r] + j[e])).normalize_or_zero();
+                            elbow_fwd_dots.push(off.dot(chest_fwd));
+                        }
+                    } else if !ever_planted[k] && j[e].y > 0.18 && telem.torso_up_dot < -0.10 {
+                        max_pre_plant_bend = max_pre_plant_bend.max(bend);
+                    }
+                }
+            }
+            if telem.torso_up_dot < -0.55 {
+                let sh_mid = 0.5 * (j[6] + j[10]);
+                let feet_mid = 0.5 * (j[15] + j[19]);
+                best_pel_fwd = best_pel_fwd.max((j[0] - sh_mid).dot(chest_fwd_h));
+                best_feet_fwd = best_feet_fwd.max((feet_mid - sh_mid).dot(chest_fwd_h));
+            }
+        }
+        assert!(!elbow_fwd_dots.is_empty(), "{name}: expected planted bent elbow samples");
+        let avg_fwd_dot = elbow_fwd_dots.iter().sum::<f32>() / elbow_fwd_dots.len() as f32;
+        println!(
+            "[cart-arm-tilt] {name}: pre_bend={max_pre_plant_bend:.1}deg, elbow_fwd_dot={avg_fwd_dot:+.2}, pel_fwd={best_pel_fwd:+.2}m, feet_fwd={best_feet_fwd:+.2}m"
+        );
+        assert!(
+            avg_fwd_dot >= 0.35,
+            "{name}: planted elbows must bend forward-outward toward +chest_fwd (got {avg_fwd_dot:+.2})"
+        );
+        assert!(
+            max_pre_plant_bend < 25.0,
+            "{name}: arms must stay straight while reaching down before touchdown (got {max_pre_plant_bend:.1}deg)"
+        );
+        assert!(
+            best_pel_fwd >= 0.03 && best_feet_fwd >= 0.15,
+            "{name}: shoulder->hips->legs line must tilt positively toward +chest_fwd (pel={best_pel_fwd:+.2}m, feet={best_feet_fwd:+.2}m)"
+        );
+    }
+}
+
+#[test]
+fn cartwheel_exit_legs_never_glitch_or_bend_backward_in_slow_motion() {
+    let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+    let mut det = TrickDetector::new(100.0);
+    let mut t = 0.0_f32;
+    let mut prev_lk = 0.0_f32;
+    let mut prev_rk = 0.0_f32;
+    let mut max_slowmo_dlk = 0.0_f32;
+    let mut max_slowmo_drk = 0.0_f32;
+    let mut min_knee_fwd = f32::INFINITY;
+
+    for i in 0..450 {
+        let sim_dt = DT * det.time_scale;
+        let inp = if t < 0.60 {
+            LimbInput { torso_roll: -1.0, arm_raise: -1.0, head_turn: -1.0, kick_left: true, ..Default::default() }
+        } else {
+            LimbInput { torso_roll: -1.0, head_turn: -1.0, kick_left: true, ..Default::default() }
+        };
+        let telem = w.step(sim_dt, inp);
+        det.update(DT, sim_dt, &telem, &inp);
+        t += sim_dt;
+        let pose = w.rendered_bones();
+        let j = pose.joints();
+        let knee_deg = |r: usize, m: usize, e: usize| {
+            let u = (j[m] - j[r]).normalize_or(Vec3::NEG_Y);
+            let l = (j[e] - j[m]).normalize_or(Vec3::NEG_Y);
+            u.dot(l).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let lk = knee_deg(13, 14, 15);
+        let rk = knee_deg(17, 18, 19);
+        if i > 10 && det.time_scale < 0.5 {
+            max_slowmo_dlk = max_slowmo_dlk.max((lk - prev_lk).abs());
+            max_slowmo_drk = max_slowmo_drk.max((rk - prev_rk).abs());
+            for (r, m, e, deg) in [(13, 14, 15, lk), (17, 18, 19, rk)] {
+                if deg > 15.0 {
+                    let fwd = (j[m] - 0.5 * (j[r] + j[e])).dot(pose.rot[r] * Vec3::NEG_Z);
+                    min_knee_fwd = min_knee_fwd.min(fwd);
+                }
+            }
+        }
+        prev_lk = lk;
+        prev_rk = rk;
+    }
+    println!(
+        "[slowmo-leg] max_dlk={max_slowmo_dlk:.2}deg, max_drk={max_slowmo_drk:.2}deg, min_knee_fwd={min_knee_fwd:+.4}m"
+    );
+    assert!(
+        max_slowmo_dlk < 12.0 && max_slowmo_drk < 12.0,
+        "slow-motion cartwheel exit legs must not snap straight<->bent (dlk={max_slowmo_dlk:.1}deg, drk={max_slowmo_drk:.1}deg)"
+    );
+    assert!(
+        min_knee_fwd > 0.01,
+        "bent landing knee must bend anatomically forward, never sideways/backward (min_fwd={min_knee_fwd:+.4}m)"
+    );
+}
+
+#[test]
+fn cartwheel_push_off_plants_both_feet_on_ground_before_jumping() {
+    let cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 2] = [
+        ("demo_cartfull", 150, Box::new(|t| DemoSequence::CartFull.sample_input(t))),
+        (
+            "bend_cartfull",
+            160,
+            Box::new(|t| {
+                if t < 0.57 {
+                    LimbInput { move_dir: [0.0, 1.0], ..Default::default() }
+                } else if t < 0.877 {
+                    LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() }
+                } else if t < 1.097 {
+                    LimbInput { kick_right: true, push_off: true, ..Default::default() }
+                } else if t < 1.517 {
+                    LimbInput { head_turn: -1.0, arm_tuck: true, ..Default::default() }
+                } else {
+                    LimbInput::default()
+                }
+            }),
+        ),
+    ];
+
+    for (name, frames, input_fn) in cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut saw_punch = false;
+        let mut punch_start_max_foot_y = f32::INFINITY;
+        let mut both_feet_grounded_push_frames = 0usize;
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let telem = w.step(DT, input_fn(t));
+            let lf = telem.left_foot_pos[1] - telem.ground_y;
+            let rf = telem.right_foot_pos[1] - telem.ground_y;
+            if w.cartwheel_punch_timer > 0.0 && !saw_punch {
+                saw_punch = true;
+                punch_start_max_foot_y = lf.max(rf);
+            }
+            if saw_punch && telem.in_cartwheel_rebound && telem.feet_grounded && lf <= 0.05 && rf <= 0.05 {
+                both_feet_grounded_push_frames += 1;
+            }
+        }
+        println!(
+            "[cart-punch] {name}: start_max_foot_y={punch_start_max_foot_y:.3}m, grounded_push_frames={both_feet_grounded_push_frames}"
+        );
+        assert!(saw_punch, "{name}: must enter two-foot cartwheel punch before jumping");
+        assert!(
+            punch_start_max_foot_y <= 0.08,
+            "{name}: both feet must reach the floor before punch starts (got {punch_start_max_foot_y:.3}m)"
+        );
+        assert!(
+            both_feet_grounded_push_frames >= 4,
+            "{name}: both feet must stay planted on the floor pushing off for >= 4 frames (got {both_feet_grounded_push_frames})"
+        );
+    }
+}
+
+/// Regression test for three cartwheel form requirements:
+/// 1. Planted hands keep flat downward palms while fingers point away from `+chest_fwd` (opposite
+///    the forward elbow bend, natural dorsal wrist extension).
+/// 2. Side cartwheels (`stand_roll_left`, `run_roll_left`, `DemoSequence::CartFull`) keep the head
+///    well clear of the concrete floor and planted hands stationary without slipping.
+/// 3. Front/bending cartwheels (`stand_bend_fwd`, `run_bend_fwd`) keep the torso facing square
+///    without early sideways rotation until the second hand is put down, then rotate cleanly sideways.
+#[test]
+fn cartwheel_fingers_face_opposite_bend_head_clears_ground_and_bend_delays_turn() {
+    // 1 & 2: Planted finger direction + side cartwheel head clearance and non-slip hands
+    let side_cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 3] = [
+        (
+            "stand_roll_left",
+            100,
+            Box::new(|t| {
+                if t < 0.75 {
+                    LimbInput { torso_roll: -1.0, arm_raise: -1.0, ..Default::default() }
+                } else {
+                    LimbInput::default()
+                }
+            }),
+        ),
+        (
+            "run_roll_left",
+            110,
+            Box::new(|t| {
+                if t < 0.35 {
+                    run()
+                } else if t < 0.85 {
+                    LimbInput { move_dir: [0.0, 1.0], torso_roll: -1.0, arm_raise: -1.0, ..Default::default() }
+                } else {
+                    LimbInput::default()
+                }
+            }),
+        ),
+        (
+            "demo_cartfull",
+            160,
+            Box::new(|t| DemoSequence::CartFull.sample_input(t)),
+        ),
+    ];
+
+    for (name, frames, input_fn) in side_cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut min_head_y = f32::INFINITY;
+        let mut min_palm_down = 1.0_f32;
+        let mut finger_back_dots = Vec::new();
+        let mut vis_anchor: [Option<Vec3>; 2] = [None; 2];
+        let mut max_vis_slide = 0.0_f32;
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let telem = w.step(DT, input_fn(t));
+            let pose = w.rendered_bones();
+            let j = pose.joints();
+            if telem.torso_up_dot < -0.25 {
+                min_head_y = min_head_y.min(j[4].y);
+            }
+            let chest_back = pose.rot[2] * Vec3::Z;
+            let chest_back_h = Vec3::new(chest_back.x, 0.0, chest_back.z).normalize_or_zero();
+            for (k, hb) in [8usize, 12usize].into_iter().enumerate() {
+                let p = j[hb];
+                if p.y < 0.095 {
+                    let palm_local = if k == 0 { Vec3::X } else { Vec3::NEG_X };
+                    let palm_w = pose.rot[hb] * palm_local;
+                    let fingers_w = pose.rot[hb] * Vec3::NEG_Y;
+                    min_palm_down = min_palm_down.min(palm_w.dot(Vec3::NEG_Y));
+                    if chest_back_h.length_squared() > 0.5 {
+                        finger_back_dots.push(fingers_w.dot(chest_back_h));
+                    }
+                    if let Some(a) = vis_anchor[k] {
+                        max_vis_slide = max_vis_slide.max((p.x - a.x).hypot(p.z - a.z));
+                    } else {
+                        vis_anchor[k] = Some(p);
+                    }
+                } else {
+                    vis_anchor[k] = None;
+                }
+            }
+        }
+        assert!(!finger_back_dots.is_empty(), "{name}: expected planted hand samples");
+        let avg_finger_back = finger_back_dots.iter().sum::<f32>() / finger_back_dots.len() as f32;
+        println!(
+            "[cart-finger-head] {name}: palm_down={min_palm_down:+.2}, finger_back={avg_finger_back:+.2}, min_head_y={min_head_y:.3}m, vis_slide={:.1}cm",
+            max_vis_slide * 100.0
+        );
+        assert!(min_palm_down >= 0.90, "{name}: palm must stay flat downward ({min_palm_down:+.2})");
+        assert!(
+            avg_finger_back >= 0.45,
+            "{name}: planted fingers must point away from +chest_fwd (got {avg_finger_back:+.2})"
+        );
+        assert!(
+            min_head_y >= 0.32,
+            "{name}: side cartwheel head must stay well clear of floor (got {min_head_y:.3}m)"
+        );
+        assert!(
+            max_vis_slide < 0.06,
+            "{name}: side cartwheel planted hands must not slip (got {:.1}cm)",
+            max_vis_slide * 100.0
+        );
+    }
+
+    // 3: Front/bending cartwheel delays torso rotation until the second hand is put down
+    let bend_cases: [(&str, usize, Box<dyn Fn(f32) -> LimbInput>); 2] = [
+        (
+            "stand_bend_fwd",
+            110,
+            Box::new(|t| {
+                if t < 0.85 {
+                    LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() }
+                } else {
+                    LimbInput::default()
+                }
+            }),
+        ),
+        (
+            "run_bend_fwd",
+            120,
+            Box::new(|t| {
+                if t < 0.40 {
+                    run()
+                } else if t < 1.05 {
+                    LimbInput { move_dir: [0.0, 1.0], torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() }
+                } else {
+                    LimbInput::default()
+                }
+            }),
+        ),
+    ];
+
+    for (name, frames, input_fn) in bend_cases {
+        let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut max_pre_turn_deg = 0.0_f32;
+        let mut saw_pre_turn_frames = 0usize;
+        let mut max_post_turn_side = 0.0_f32;
+        let mut finger_back_dots = Vec::new();
+
+        for i in 0..frames {
+            let t = i as f32 * DT;
+            let telem = w.step(DT, input_fn(t));
+            let pose = w.rendered_bones();
+            let j = pose.joints();
+            let travel = Vec3::from_array(w.cartwheel_travel_dir).normalize_or(Vec3::NEG_Z);
+            let side_dir = Vec3::new(-w.cartwheel_chest_yaw.sin(), 0.0, -w.cartwheel_chest_yaw.cos());
+            if w.cartwheel_active && w.cartwheel_from_bend {
+                if !w.cartwheel_bend_turn_ready {
+                    saw_pre_turn_frames += 1;
+                    // Right-shoulder axis (+X) stays perpendicular to travel (-Z) throughout forward bend
+                    let right_axis = pose.rot[2] * Vec3::X;
+                    let right_h = Vec3::new(right_axis.x, 0.0, right_axis.z).normalize_or(Vec3::X);
+                    let turn_deg = right_h.dot(travel).abs().clamp(0.0, 1.0).asin().to_degrees();
+                    max_pre_turn_deg = max_pre_turn_deg.max(turn_deg);
+                } else if telem.torso_up_dot < 0.55 {
+                    let chest_fwd = pose.rot[2] * Vec3::NEG_Z;
+                    let chest_h = Vec3::new(chest_fwd.x, 0.0, chest_fwd.z).normalize_or_zero();
+                    if chest_h.length_squared() > 0.5 {
+                        max_post_turn_side = max_post_turn_side.max(chest_h.dot(side_dir));
+                    }
+                }
+            }
+            if w.cartwheel_bend_turn_ready {
+                let chest_back = pose.rot[2] * Vec3::Z;
+                let chest_back_h = Vec3::new(chest_back.x, 0.0, chest_back.z).normalize_or_zero();
+                for hb in [8usize, 12usize] {
+                    if j[hb].y < 0.095 && chest_back_h.length_squared() > 0.5 {
+                        finger_back_dots.push((pose.rot[hb] * Vec3::NEG_Y).dot(chest_back_h));
+                    }
+                }
+            }
+        }
+        let avg_finger_back = if finger_back_dots.is_empty() {
+            0.0
+        } else {
+            finger_back_dots.iter().sum::<f32>() / finger_back_dots.len() as f32
+        };
+        println!(
+            "[bend-delay-turn] {name}: pre_frames={saw_pre_turn_frames}, max_pre_turn={max_pre_turn_deg:.1}deg, post_side_dot={max_post_turn_side:+.2}, finger_back={avg_finger_back:+.2}"
+        );
+        assert!(saw_pre_turn_frames >= 10, "{name}: must spend pre-turn frames waiting for second hand");
+        assert!(
+            max_pre_turn_deg <= 20.0,
+            "{name}: torso must not rotate sideways before the second hand is put down (got {max_pre_turn_deg:.1}deg)"
+        );
+        assert!(
+            max_post_turn_side >= 0.85,
+            "{name}: torso must rotate cleanly sideways once the second hand plants (got {max_post_turn_side:+.2})"
+        );
+        assert!(
+            avg_finger_back >= 0.45,
+            "{name}: planted fingers must point away from +chest_fwd (got {avg_finger_back:+.2})"
+        );
+    }
+}
+
+/// Front (bending) cartwheel Cart-Full biomechanics across all three key phases:
+/// 1. Entry: trailing right arm sweeps around the right side of the body (never cutting left
+///    across chest/head), and the trailing right leg rises higher than the lead left leg.
+/// 2. Mid-cartwheel: pelvis, torso, and head turn together toward the right side of travel (+X),
+///    putting the right leg in front (further along -Z) and the left leg behind.
+/// 3. End of cartwheel: head stays looking at the ground, trailing right arm stays raised
+///    overhead above the ground, and the torso bends downward toward the floor.
+#[test]
+fn front_cartwheel_entry_mid_and_exit_biomechanics() {
+    let mut w = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+    let run = LimbInput { move_dir: [0.0, 1.0], ..Default::default() };
+
+    let mut min_entry_rw_x = f32::MAX;
+    let mut min_entry_re_x = f32::MAX;
+    let mut max_entry_leg_diff = f32::MIN;
+    let mut mid_pel_x = 0.0_f32;
+    let mut mid_tor_x = 0.0_f32;
+    let mut mid_head_x = 0.0_f32;
+    let mut mid_leg_lead_z = 0.0_f32;
+    let mut exit_min_head_y_dot = 1.0_f32;
+    let mut exit_right_arm_overhead = false;
+
+    for i in 0..100 {
+        let t = i as f32 * DT;
+        let inp = if t < 0.57 {
+            run
+        } else if t < 0.877 {
+            LimbInput { torso_pitch: 1.0, arm_raise: -1.0, ..Default::default() }
+        } else if t < 1.097 {
+            LimbInput { kick_right: true, push_off: true, ..Default::default() }
+        } else if t < 1.517 {
+            LimbInput { head_turn: -1.0, arm_tuck: true, ..Default::default() }
+        } else {
+            LimbInput::default()
+        };
+        let telem = w.step(DT, inp);
+        let pose = w.rendered_bones();
+        let j = pose.joints();
+
+        // Phase 1: Entry pre-turn while bending forward into hands (before 2nd hand plants)
+        if w.cartwheel_active && w.cartwheel_from_bend && !w.cartwheel_bend_turn_ready && telem.torso_up_dot < 0.50 {
+            let r_w_loc = pose.rot[2].inverse() * (j[12] - j[2]);
+            let r_e_loc = pose.rot[2].inverse() * (j[11] - j[2]);
+            min_entry_rw_x = min_entry_rw_x.min(r_w_loc.x);
+            min_entry_re_x = min_entry_re_x.min(r_e_loc.x);
+            max_entry_leg_diff = max_entry_leg_diff.max(j[19].y - j[15].y);
+        }
+
+        // Phase 2: Mid-cartwheel apex (inverted over hands)
+        if w.cartwheel_snapdown_timer > 0.30 && telem.torso_up_dot < -0.90 {
+            let pel_fwd = pose.rot[0] * Vec3::NEG_Z;
+            let tor_fwd = pose.rot[2] * Vec3::NEG_Z;
+            let head_fwd = pose.rot[4] * Vec3::NEG_Z;
+            mid_pel_x = mid_pel_x.max(pel_fwd.x);
+            mid_tor_x = mid_tor_x.max(tor_fwd.x);
+            mid_head_x = mid_head_x.max(head_fwd.x);
+            // Traveling along -Z, so right leg in front means j[15].z - j[19].z > 0
+            mid_leg_lead_z = mid_leg_lead_z.max(j[15].z - j[19].z);
+        }
+
+        // Phase 3: End of cartwheel snap-down (descending from inverted to ~horizontal)
+        if w.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot > -0.60 && telem.torso_up_dot < 0.30 {
+            let head_fwd = pose.rot[4] * Vec3::NEG_Z;
+            exit_min_head_y_dot = exit_min_head_y_dot.min(head_fwd.y);
+            let r_arm_dir = (j[12] - j[10]).normalize_or_zero();
+            let chest_up = pose.rot[2] * Vec3::Y;
+            if r_arm_dir.dot(chest_up) > 0.35 && j[12].y < 0.70 {
+                exit_right_arm_overhead = true;
+            }
+        }
+    }
+
+    println!(
+        "[front-cw-bio] entry RwX={min_entry_rw_x:+.2} ReX={min_entry_re_x:+.2} legDiff={max_entry_leg_diff:+.2}m | mid pelX={mid_pel_x:+.2} torX={mid_tor_x:+.2} hdX={mid_head_x:+.2} rLead={mid_leg_lead_z:+.2}m | exit hdY={exit_min_head_y_dot:+.2} rOverhead={exit_right_arm_overhead}"
+    );
+    assert!(
+        min_entry_rw_x >= -0.04 && min_entry_re_x >= 0.05,
+        "Front cartwheel entry right arm must sweep outside right side without crossing chest/head (RwX={min_entry_rw_x:+.2}, ReX={min_entry_re_x:+.2})"
+    );
+    assert!(
+        max_entry_leg_diff >= 0.25,
+        "Front cartwheel entry right leg must rise clearly higher than lead left leg (diff={max_entry_leg_diff:+.2}m)"
+    );
+    assert!(
+        mid_pel_x >= 0.88 && mid_tor_x >= 0.72 && mid_head_x >= 0.55,
+        "Mid-cartwheel hips, torso, and head must all turn together toward right side of travel (pelX={mid_pel_x:+.2}, torX={mid_tor_x:+.2}, hdX={mid_head_x:+.2})"
+    );
+    assert!(
+        mid_leg_lead_z >= 0.50,
+        "Mid-cartwheel right leg must be clearly in front of left leg along travel direction (lead={mid_leg_lead_z:+.2}m)"
+    );
+    assert!(
+        exit_min_head_y_dot <= -0.50,
+        "End of cartwheel head must still look down at the ground (hdY={exit_min_head_y_dot:+.2})"
+    );
+    assert!(
+        exit_right_arm_overhead,
+        "End of cartwheel right arm must stay raised overhead right above the ground"
+    );
+}
 
 
