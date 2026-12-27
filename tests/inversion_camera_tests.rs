@@ -168,7 +168,10 @@ fn corkscrew_slowmo_landing_never_triggers_a_second_inversion() {
         .find(|c| c.name == "corkscrew")
         .expect("corkscrew inversion case");
     let mut bad = Vec::new();
-    for fps in [54.0_f32, 56.0, 58.0, 59.0, 59.5, 60.0, 60.5, 61.0, 62.0, 64.0, 66.0] {
+    for fps in [
+        54.0_f32, 56.0, 58.0, 59.0, 59.5, 60.0, 60.5, 61.0, 62.0, 63.5, 64.0, 64.5, 66.0, 70.0,
+        75.0,
+    ] {
         let track = watch(case, 100.0, 1.0 / fps);
         let ok = (track.end().abs() - 360.0).abs() < 1.0
             && track.reversals() == 0
