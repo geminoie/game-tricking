@@ -726,7 +726,7 @@ pub fn compute_coordinated_pose(
 
         let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let sh_x = mix(mix(2.40, 2.66, mid_s), 2.76, exit_s);
-        let splay = mix(mix(0.20, 0.22, mid_s), 0.12, exit_s);
+        let splay = mix(mix(0.28, 0.32, mid_s), 0.22, exit_s);
         let el_x = mix(mix(mix(0.45, 0.72, mid_s), 1.10, lower_s), 0.20, exit_s);
         let (l_sy, l_sz) = outward_yz(sh_x, splay, -1.0);
         let (r_sy, r_sz) = outward_yz(sh_x, splay, 1.0);
@@ -808,7 +808,7 @@ pub fn compute_coordinated_pose(
         sub_r_el_x = sub_r_el_x * (1.0 - wk_push) + 1.15 * wk_push;
     }
 
-    let arm_demand = if proll > 0.08 || svault > 0.15 {
+    let arm_demand = if proll > 0.01 || svault > 0.15 {
         0.0
     } else if input.arm_tuck {
         1.0
@@ -836,8 +836,8 @@ pub fn compute_coordinated_pose(
             // Descending into a Bend+Tuck Safety Roll: bring both hands symmetrically forward-down
             // ready to meet the concrete and protect the head on touchdown!
             let rx = 1.72;
-            let (ly, lz) = outward_yz(rx, 0.18, -1.0);
-            let (ry, rz) = outward_yz(rx, 0.18, 1.0);
+            let (ly, lz) = outward_yz(rx, 0.28, -1.0);
+            let (ry, rz) = outward_yz(rx, 0.28, 1.0);
             (rx, ly, lz, 0.40, rx, ry, rz, 0.40)
         } else if deep_bend_tuck {
             // Hard bend-tuck: elbows on the sides of the body, forearms outside the thighs hugging the shins
