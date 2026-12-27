@@ -1290,7 +1290,7 @@ impl ParkourWorld {
 
         let sub_dt = 1.0 / 120.0;
         let clamped_dt = dt.clamp(0.0, 0.05);
-        let steps = ((clamped_dt / sub_dt).round() as usize).max(1);
+        let steps = ((clamped_dt / sub_dt - 1e-4).ceil() as usize).max(1);
         let actual_dt = clamped_dt / steps as f32;
         self.integration_parameters.dt = actual_dt;
         self.mind_steps(&input);

@@ -899,12 +899,54 @@ impl ParkourWorld {
                 // Upright again, the legs brake the drift.
                 let tipping = (m.up.y.clamp(-1.0, 1.0).acos() / UPRIGHT_LEAN).max(m.spin.norm() / UPRIGHT_SPIN);
                 let righting = RIGHTING_SHARE - BRAKE_UPRIGHT * smooth(1.0 - tipping);
-                let trick_step = self.recovery.steps > 0
+                // While arresting a trick landing on both feet or during a recovery step, allow
+                // bounded speed headroom for the remaining (Y x L)/(m * h) angular-momentum arrest;
+                // once L vanishes or reverses, (vel + dv).norm() drops back smoothly below vel.
+                let arrest_top = if (planted == 2 || self.recovery.steps > 0)
                     && (self.trick_flight || self.trick_landing > 0.05)
                     && !self.collisions.thrown
-                    && !self.collisions.tripped();
-                let step_top = self.recovery.top_speed + if trick_step { 1.5 } else { 0.0 };
-                let (force, torque) = ground_reaction(cop - m.com, push, torque, brake, righting, m.vel, step_top);
+                    && !self.collisions.tripped()
+                {
+                    let l = self.compute_angular_momentum_com();
+                    let h = (m.com.y - m.floor).clamp(0.5, 1.1);
+                    let dv = vector![l.z, 0.0, -l.x] / (mass * h);
+                    self.recovery
+                        .top_speed
+                        .max((flat(m.vel) + dv).norm().min(self.recovery.top_speed + 0.90))
+                } else {
+                    self.recovery.top_speed
+                };
+                // Once the drop is absorbed (vy > -0.15), pushing hard upward off a trailing foot
+                // while speed > arrest_top strips forward shear only vaults the body airborne with
+                // uncompensated forward-pitching torque (-behind * fy).
+                let r_cop = cop - m.com;
+                let push = if (self.trick_flight || self.trick_landing > 0.05)
+                    && !self.collisions.thrown
+                    && !self.collisions.tripped()
+                    && m.vel.y > -0.15
+                {
+                    let v_flat = flat(m.vel);
+                    let speed = v_flat.norm();
+                    if speed > arrest_top && speed > 1e-3 {
+                        let vel_hat = v_flat / speed;
+                        let behind = -r_cop.dot(&vel_hat);
+                        if behind > 0.04 {
+                            let pitch_axis = vel_hat.cross(&Vector::y());
+                            let want_fwd = (-torque.dot(&pitch_axis)).max(0.0);
+                            let up_blend = smooth((m.vel.y + 0.15) / 0.30);
+                            let min_push = mass * g * (1.0 - up_blend);
+                            let safe_push = ((want_fwd + 120.0 * (1.0 - up_blend)) / behind).max(min_push);
+                            push.min(safe_push)
+                        } else {
+                            push
+                        }
+                    } else {
+                        push
+                    }
+                } else {
+                    push
+                };
+                let (force, torque) = ground_reaction(r_cop, push, torque, brake, righting, m.vel, arrest_top);
                 let slower = self.no_faster_than_knocked(force, m.vel);
                 let torque = torque + (cop - m.com).cross(&(slower - force));
                 let force = slower;
