@@ -145,7 +145,7 @@ pub struct Hit {
 
 /// The body of the run as it was when the visible one took its place. A vault or jump that still
 /// comes in time starts from here, as it does without anything in the way.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct RunningBody {
     vel: V,
     bodies: [(Isometry<Real>, V, V); 11],
@@ -157,7 +157,7 @@ struct RunningBody {
 }
 
 /// What the character sees and feels of the obstacles around it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Collisions {
     /// How far the hands are up against what is coming, 0 to 1, and how high they reach (shoulder
     /// angle, rad).
@@ -486,7 +486,7 @@ impl ParkourWorld {
                 (*rb.position(), *rb.linvel(), *rb.angvel())
             }),
             posture_authority: self.posture_authority,
-            foot_lock: self.visual.foot_lock,
+            foot_lock: self.visual.foot_lock.clone(),
             foot_lock_grace: self.visual.foot_lock_grace,
             steady_run_time: self.steady_run_time,
             prev_pose: self.prev_pose,

@@ -49,12 +49,20 @@
         <h2 id="plot-title"></h2>
         <span class="key rec" id="key-rec">Recorded</span><span class="key base">Without edits</span><span class="key now">With edits</span>
         <div class="grow"></div>
+        <label>Formula <select id="formula"></select></label>
         <label id="alike-box" hidden><input id="alike" type="checkbox"> Left and right alike</label>
         <label>Points beside it that follow <input id="spread" type="range" min="0" max="5" step="1" value="2"><output id="spread-value"></output></label>
         <button id="copy"></button>
         <button id="clear-channel">Clear this curve</button>
       </div>
       <canvas id="plot" tabindex="0"></canvas>
+      <div id="point-bar">
+        <button id="add-point" title="Add a point at the current moment (or double-click on the curve)">+ Add point</button>
+        <button id="remove-point" title="Remove the selected point (or right-click a point / press Delete)" disabled>&minus; Remove point</button>
+        <label id="pt-x-wrap">At <input id="pt-x" type="number" step="0.01" disabled><span id="pt-x-unit"></span></label>
+        <label id="pt-y-wrap">Offset <input id="pt-y" type="number" step="0.5" disabled><span id="pt-y-unit"></span></label>
+        <button id="zero-point" title="Reset the selected point's offset to 0" disabled>Zero</button>
+      </div>
       <p id="readout"></p>
     </div>
   </section>

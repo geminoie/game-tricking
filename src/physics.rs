@@ -406,7 +406,7 @@ pub enum ActionMode {
 /// read by `steps.rs`, `walls.rs`, `collisions.rs`, `move_edits.rs`, `posture_authority`,
 /// and `compute_telemetry` (step floor height) so locomotion transitions stay synchronized
 /// with the visible stride.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct VisualState {
     /// How far the visible body leans into the current turn as one line from the planted foot
     /// to the head (rad, positive = leaning left): `atan(v * turn_rate / g)`.
@@ -3503,7 +3503,7 @@ impl ParkourWorld {
         ];
         self.visual.foot_lock.edit = self.run_edits.at_speed(self.gait_speed);
         self.visual.foot_lock.move_hip_offset = self.move_hip_height();
-        let mut planner = self.visual.foot_lock;
+        let mut planner = std::mem::take(&mut self.visual.foot_lock);
         let from = telem.pelvis_pos[1] - 0.25;
         let floor = |[x, z]: [f32; 2]| self.sample_surface_y(x, from, z, 6.0);
         planner.update_over(dt, body, legs, if self.is_stepping() { Some(&floor) } else { None });

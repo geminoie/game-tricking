@@ -108,22 +108,31 @@ function windows(result) {
   return out;
 }
 
-/** Which point of a move's curves, as a fraction, belongs to scene time `t`. */
-function pointAt(w, t) {
-  const m = moveOf(w.name), v = w.times, x = Math.max(0, Math.min(v.length - 1, (t - w.from) * 60)), i = Math.min(Math.floor(x), v.length - 2);
-  return m.slots === 1 ? 0 : (v.length < 2 ? v[0] : v[i] + (v[i + 1] - v[i]) * (x - i)) / m.step;
+/** Time inside the move (s) corresponding to scene time `t`. */
+function moveTimeAt(w, t) {
+  const v = w.times;
+  if (v.length < 2) return v[0] || 0;
+  const x = Math.max(0, Math.min(v.length - 1, (t - w.from) * 60));
+  const i = Math.min(Math.floor(x), v.length - 2);
+  return v[i] + (v[i + 1] - v[i]) * (x - i);
 }
 
-/** Scene time of point `i` of a move's curves, or null when the move doesn't get there. */
-function timeOf(w, i) {
-  const m = moveOf(w.name), v = w.times, at = i * m.step;
-  if (m.slots === 1) return (w.from + w.to) / 2;
-  if (at < v[0] - 0.02 || at > v[v.length - 1]) return null;
-  const k = v.findIndex((x) => x >= at);
-  return w.from + (k < 1 ? 0 : k - (v[k] - at) / (v[k] - v[k - 1] || 1)) / 60;
+/** Scene time (s) when move window `w` passes move time `at`, or null when outside `w`. */
+function sceneTimeOf(w, at, held) {
+  if (held) return (w.from + w.to) / 2;
+  const v = w.times;
+  if (!v.length || at < v[0] - 0.02 || at > v[v.length - 1] + 0.02) return null;
+  const clamped = Math.max(v[0], Math.min(v[v.length - 1], at));
+  const k = v.findIndex((x) => x >= clamped);
+  return w.from + (k < 1 ? 0 : k - (v[k] - clamped) / (v[k] - v[k - 1] || 1)) / 60;
 }
 
-/** A recording may play mirrored: then what is left here is right in the file, and turns count the other way. */
+/** True when a curve on move `name` is still a single held value across the whole move. */
+function isHeldCurve(name, curve) {
+  return moveOf(name).slots === 1 && !curve.explicit && curve.points.length === 1;
+}
+
+/** A recording or turn may play mirrored: left here is right in the file, and turns flip sign. */
 function kept(move, name) {
   const p = playNow(), w = p && windows(p.result).find((x) => x.name === move);
   if (!w || !w.mirrored) return [name, 1];
@@ -131,13 +140,45 @@ function kept(move, name) {
   return [name, /^(side_lean|twist|look)$/.test(name) ? -1 : 1];
 }
 
-/** The curve point at or next to time `t`: its move, its slot and its time. */
-function slotNear(t) {
-  const w = windows(playNow().result).find((x) => t >= x.from - 0.03 && t <= x.to + 0.03);
+/** Promote a default-grid move curve to explicit keyframes, trimming untouched zeros beyond the window. */
+function promoteMoveCurve(w, curve) {
+  if (curve.explicit) return;
+  const v = w.times;
+  const lo = (v[0] || 0) - 0.02, hi = (v[v.length - 1] || 0) + 0.02;
+  if (moveOf(w.name).slots === 1 && curve.points.length === 1) {
+    curve.points[0].x = +(moveTimeAt(w, (w.from + w.to) / 2)).toFixed(3);
+  } else {
+    curve.points = curve.points.filter((p) => p.y !== 0 || (p.x >= lo && p.x <= hi));
+  }
+  curve.explicit = true;
+}
+
+/** The active move window at scene time `t`, plus nearest point info on `ch`. */
+function slotNear(t, ch = channel) {
+  const p = playNow();
+  if (!p) return null;
+  const w = windows(p.result).find((x) => t >= x.from - 0.03 && t <= x.to + 0.03);
   if (!w) return null;
-  const near = Math.round(pointAt(w, t)), last = moveOf(w.name).slots - 1;
-  const slot = [near, near + 1, near - 1].find((i) => i >= 0 && i <= last && timeOf(w, i) !== null);
-  return slot === undefined ? null : { move: w.name, slot, t: timeOf(w, slot) };
+  const [stored] = kept(w.name, ch);
+  const cv = sets[w.name].edits.curves[stored];
+  const held = isHeldCurve(w.name, cv);
+  const mt = moveTimeAt(w, t);
+  let best = -1, bestD = Infinity;
+  cv.points.forEach((pt, i) => {
+    const d = Math.abs(pt.x - mt);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  if (held) return { move: w.name, index: 0, x: cv.points[0].x, t: (w.from + w.to) / 2, dist: 0, win: w };
+  const nearPt = best >= 0 ? cv.points[best] : null;
+  const nearT = nearPt ? sceneTimeOf(w, nearPt.x, false) : null;
+  return {
+    move: w.name,
+    index: best,
+    x: nearPt ? nearPt.x : +mt.toFixed(3),
+    t: nearT ?? t,
+    dist: bestD,
+    win: w,
+  };
 }
 
 /** Whether an edit does anything there: in the air nothing holds the hips at a height. */
@@ -150,14 +191,24 @@ function playBend(start, at, name, delta) {
   const reach = +$('spread').value, set = sets[at.move].edits;
   const both = $('alike').checked && /^[lr]_/.test(name) ? [name, (name[0] === 'l' ? 'r' : 'l') + name.slice(1)] : [name];
   for (const c of both) {
-    const [name, sign] = kept(at.move, c), out = start[at.move].curves[name].slice();
-    for (let k = -reach; k <= reach; k++) {
-      const i = at.slot + k;
-      if (i < 0 || i >= out.length) continue;
-      const v = out[i] + sign * delta * 0.5 * (1 + Math.cos((Math.PI * k) / (reach + 1)));
-      out[i] = +Math.max(-setup.limit, Math.min(setup.limit, v)).toFixed(1) || 0;
+    const [stored, sign] = kept(at.move, c);
+    const out = clone(start[at.move].curves[stored]);
+    let idx = out.points.findIndex((p) => Math.abs(p.x - at.x) < 1e-3);
+    if (idx < 0) {
+      out.explicit = true;
+      const m = moveOf(at.move);
+      const cur = evalOpenCurve(out, at.x, m.slots, m.step);
+      setCurvePoint(out, +at.x.toFixed(3), clampLimit(cur));
+      idx = out.points.findIndex((p) => Math.abs(p.x - at.x) < 1e-3);
     }
-    set.curves[name] = out;
+    const basePts = out.points.map((p) => p.y);
+    for (let k = -reach; k <= reach; k++) {
+      const i = idx + k;
+      if (i < 0 || i >= out.points.length) continue;
+      const v = basePts[i] + sign * delta * 0.5 * (1 + Math.cos((Math.PI * k) / (reach + 1)));
+      out.points[i].y = clampLimit(v);
+    }
+    set.curves[stored] = out;
   }
 }
 
@@ -199,9 +250,10 @@ async function reach({ start, at, names, by, was }) {
 
 function stepPlay(by) {
   if (!playNow()) return;
-  const at = slotNear(clock), w = at && windows(playNow().result).find((x) => x.name === at.move);
-  const next = w && timeOf(w, at.slot + by);
-  clock = Math.max(0, Math.min(lengthOf() - 1 / 60, next ?? clock + by * 0.05));
+  const p = playNow(), wins = windows(p.result);
+  const dots = playDots(p, wins, channel).sort((a, b) => a.t - b.t);
+  const next = by > 0 ? dots.find((d) => d.t > clock + 0.005) : [...dots].reverse().find((d) => d.t < clock - 0.005);
+  clock = Math.max(0, Math.min(lengthOf() - 1 / 60, next ? next.t : clock + by * 0.05));
   draw();
 }
 
@@ -311,11 +363,19 @@ function startPlayStage(e) {
   const q = gripUnder(e);
   if (!q) { grabbed = { turn: true, x: e.clientX, y: e.clientY, yaw: playYaw, down: playDown }; return; }
   setPlaying(false);
-  const at = slotNear(clock);
-  const multi = moveOf(at.move).slots > 1;
-  if (multi) clock = at.t;
-  const targetAt = multi ? at : { ...at, t: clock };
   let names = gripChannels(q);
+  const at = slotNear(clock, names[0]);
+  if (!at) return;
+  const [stored0] = kept(at.move, names[0]);
+  const cv0 = sets[at.move].edits.curves[stored0];
+  const held = isHeldCurve(at.move, cv0);
+  const nearExisting = !held && at.index >= 0 && at.dist < 0.04;
+  if (nearExisting) clock = at.t;
+  const targetAt = held
+    ? { ...at, t: clock }
+    : nearExisting
+      ? at
+      : { ...at, x: +moveTimeAt(at.win, clock).toFixed(3), t: clock };
   if (!works(names[0], clock)) {
     $('hint').textContent = 'In the air nothing holds the hips at a height. Change how hard the legs push, or the hips before the jump.';
     hintUntil = performance.now() + 4000;
@@ -393,19 +453,48 @@ function playCurve(r, name) {
   });
 }
 
+function playDots(p, wins, ch) {
+  const out = [];
+  for (const w of wins) {
+    if (!moveOf(w.name).joints.includes(ch)) continue;
+    const [stored, sign] = kept(w.name, ch);
+    const cv = sets[w.name].edits.curves[stored];
+    const held = isHeldCurve(w.name, cv);
+    cv.points.forEach((pt, index) => {
+      const t = sceneTimeOf(w, pt.x, held);
+      if (t === null || t < w.from - 0.01 || t > w.to + 0.01 || !works(ch, t)) return;
+      out.push({ move: w.name, win: w, index, x: pt.x, y: sign * pt.y, t, stored, sign, held });
+    });
+  }
+  return out;
+}
+
+function nearestPlayDot(e) {
+  if (!plotMap || !plotMap.dots) return null;
+  const r = $('plot').getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = null, bestD = 14;
+  for (const dot of plotMap.dots) {
+    const d = Math.hypot(dot.px - mx, dot.py - my);
+    if (d < bestD) { bestD = d; best = dot; }
+  }
+  return best;
+}
+
 function drawPlayPlot() {
   const p = playNow();
   if (!p || !motion.moves.length) return;
   const [ctx, w, h] = fit($('plot')), j = partOf(channel), n = p.result.frames.length, length = n / 60;
   const base = playCurve(p.base, channel), result = playCurve(p.result, channel), wins = windows(p.result);
-  const editAtSlot = (all, move, i) => { const [name, sign] = kept(move, channel); return sign * (all[move].curves[name] || [])[i] || 0; };
+  const evalMoveEdit = (all, move, moveT) => {
+    const [stored, sign] = kept(move, channel), m = moveOf(move);
+    return sign * evalOpenCurve(all[move].curves[stored], moveT, m.slots, m.step);
+  };
   // Until the game has played the newest drag, show where the joint would aim.
   const now = result.map((v, i) => {
     const t = i / 60, win = wins.find((x) => t >= x.from && t <= x.to);
     if (!win) return v;
-    const x = pointAt(win, t), lo = Math.floor(x), u = x - lo;
-    const diff = (k) => editAtSlot(currentEdits(), win.name, k) - editAtSlot(p.resultEdits, win.name, k);
-    return v + diff(lo) * (1 - u) + diff(lo + 1) * u;
+    const mt = moveTimeAt(win, t);
+    return v + evalMoveEdit(currentEdits(), win.name, mt) - evalMoveEdit(p.resultEdits, win.name, mt);
   });
   if (!bending) {
     // (After an impact arms and legs can turn right round, which would flatten the part to edit.)
@@ -415,7 +504,6 @@ function drawPlayPlot() {
   }
   const { lo, hi } = plotMap, L = 48, W = w - L - 8, H = h - 30;
   const X = (t) => L + (t / length) * W, Y = (v) => 6 + ((hi - v) / (hi - lo)) * H;
-  Object.assign(plotMap, { L, W, H, length });
 
   ctx.font = '12px system-ui, sans-serif';
   ctx.textAlign = 'left';
@@ -456,49 +544,280 @@ function drawPlayPlot() {
   ctx.strokeStyle = '#232019'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(X(clock), 6); ctx.lineTo(X(clock), 6 + H); ctx.stroke();
 
+  const dots = playDots(p, wins, channel).map((dot) => {
+    const idx = Math.max(0, Math.min(n - 1, Math.round(dot.t * 60)));
+    return { ...dot, px: X(dot.t), py: Y(now[idx]), val: now[idx], frameIdx: idx };
+  });
+  Object.assign(plotMap, { L, W, H, length, dots, wins, base, now });
+
+  const sel = selectedPoint && selectedPoint.kind === 'play' ? selectedPoint : null;
   const hot = bending ? bending.at : hoverSlot;
-  for (const x of wins) {
-    for (let i = 0; i < (moveOf(x.name).joints.includes(channel) ? moveOf(x.name).slots : 0); i++) {
-      const t = timeOf(x, i);
-      if (t === null || t < x.from - 0.01 || t > x.to || !works(channel, t)) continue;
-      const big = hot && hot.move === x.name && hot.slot === i;
-      ctx.beginPath(); ctx.arc(X(t), Y(now[Math.min(n - 1, Math.round(t * 60))]), big ? 7 : 4, 0, 7);
-      ctx.fillStyle = editAtSlot(currentEdits(), x.name, i) ? COLORS.now.near : '#f8f6f1';
-      ctx.fill(); ctx.strokeStyle = COLORS.now.near; ctx.lineWidth = 2; ctx.stroke();
-    }
+  for (const dot of dots) {
+    const isSel = sel && sel.move === dot.move && sel.index === dot.index;
+    const isHot = hot && hot.move === dot.move && hot.index === dot.index;
+    ctx.beginPath(); ctx.arc(dot.px, dot.py, isHot ? 7 : isSel ? 6 : 4.5, 0, 7);
+    ctx.fillStyle = dot.y ? COLORS.now.near : '#f8f6f1';
+    ctx.fill(); ctx.strokeStyle = isSel ? '#232019' : COLORS.now.near; ctx.lineWidth = isSel ? 2.5 : 2; ctx.stroke();
   }
-  if (!hot) { $('readout').textContent = 'Drag a point up or down.'; return; }
-  const u = j.unit === 'deg' ? '°' : ' cm', v = editAtSlot(currentEdits(), hot.move, hot.slot), i = Math.min(n - 1, Math.round(hot.t * 60));
-  $('readout').textContent = `At ${hot.t.toFixed(2)} s: without edits ${base[i].toFixed(0)}${u}, aim shifted by ${v > 0 ? '+' : ''}${v}${u}, now ${now[i].toFixed(0)}${u}`;
+  const active = hot || (sel ? dots.find((d) => d.move === sel.move && d.index === sel.index) : null);
+  if (!active) {
+    $('readout').textContent = 'Drag a point up/down · Shift+drag to move in time · Double-click to add · Right-click or Delete to remove.';
+  } else {
+    const u = j.unit === 'deg' ? '°' : ' cm', i = Math.max(0, Math.min(n - 1, Math.round(active.t * 60)));
+    $('readout').textContent = `At ${active.t.toFixed(2)} s (${active.x.toFixed(2)} s in move): without edits ${base[i].toFixed(0)}${u}, aim shifted by ${active.y > 0 ? '+' : ''}${active.y}${u}, now ${now[i].toFixed(0)}${u}`;
+  }
+  showPlayPointBar();
 }
 
 const plotTime = (e) => ((e.clientX - $('plot').getBoundingClientRect().left - plotMap.L) / plotMap.W) * plotMap.length;
 
 function startPlayPlot(e) {
-  const at = playNow() && plotMap && slotNear(plotTime(e));
-  if (!at || !hasNow(channel, at) || !works(channel, at.t)) return;
+  const dot = playNow() && plotMap && nearestPlayDot(e);
+  if (!dot) {
+    selectedPoint = null;
+    draw();
+    return;
+  }
   $('plot').setPointerCapture(e.pointerId);
   setPlaying(false);
-  if (moveOf(at.move).slots > 1) clock = at.t;
+  if (!dot.held) clock = dot.t;
+  selectedPoint = { kind: 'play', move: dot.move, index: dot.index };
+  const origPt = sets[dot.move].edits.curves[dot.stored].points[dot.index];
   reaching++;
-  bending = { at, names: [channel], by: [0], was: valuesAt([channel], at.t), y: e.clientY, before: snapshot(), start: clone(currentEdits()) };
+  bending = {
+    at: dot, names: [channel], by: [0], was: valuesAt([channel], dot.t),
+    x: e.clientX, y: e.clientY, shift: e.shiftKey, movedX: false,
+    origX: origPt ? origPt.x : dot.x, origY: origPt ? origPt.y : 0,
+    before: snapshot(), start: clone(currentEdits()),
+  };
   draw();
 }
 
 function movePlayPlot(e) {
   if (!bending) {
-    const at = playNow() && plotMap && plotMap.length ? slotNear(plotTime(e)) : null;
-    if (JSON.stringify(at) !== JSON.stringify(hoverSlot)) { hoverSlot = at; draw(); }
+    const dot = playNow() && plotMap ? nearestPlayDot(e) : null;
+    $('plot').style.cursor = dot ? (e.shiftKey ? 'move' : 'ns-resize') : 'crosshair';
+    const prev = hoverSlot && `${hoverSlot.move}:${hoverSlot.index}`;
+    const next = dot && `${dot.move}:${dot.index}`;
+    if (prev !== next) { hoverSlot = dot; draw(); }
     return;
   }
-  bending.by = [((bending.y - e.clientY) / plotMap.H) * (plotMap.hi - plotMap.lo)];
-  playBend(bending.start, bending.at, channel, bending.by[0]);
+  const deltaY = ((bending.y - e.clientY) / plotMap.H) * (plotMap.hi - plotMap.lo);
+  if (bending.shift || e.shiftKey) {
+    bending.movedX = true;
+    const dot = bending.at, w = dot.win;
+    const newSceneT = Math.max(w.from, Math.min(w.to, plotTime(e)));
+    const newMoveT = +Math.max(0, Math.min(10, moveTimeAt(w, newSceneT))).toFixed(3);
+    const both = $('alike').checked && /^[lr]_/.test(channel) ? [channel, (channel[0] === 'l' ? 'r' : 'l') + channel.slice(1)] : [channel];
+    let primaryNewIdx = -1, primaryNewY = 0;
+    for (const c of both) {
+      const [st, sg] = kept(dot.move, c);
+      const out = clone(bending.start[dot.move].curves[st]);
+      const wasHeld = isHeldCurve(dot.move, out);
+      promoteMoveCurve(w, out);
+      const origIdx = wasHeld ? 0 : out.points.findIndex((p) => Math.abs(p.x - bending.origX) < 1e-3);
+      const baseY = origIdx >= 0 ? out.points[origIdx].y : 0;
+      const newY = clampLimit(c === channel ? bending.origY + sg * deltaY : baseY + sg * deltaY);
+      if (origIdx >= 0) out.points[origIdx] = { x: newMoveT, y: newY };
+      else out.points.push({ x: newMoveT, y: newY });
+      out.points = sortDedupPoints(out.points);
+      sets[dot.move].edits.curves[st] = out;
+      if (c === channel) {
+        primaryNewIdx = out.points.findIndex((p) => Math.abs(p.x - newMoveT) < 1e-3);
+        primaryNewY = sg * newY;
+      }
+    }
+    if (primaryNewIdx >= 0) {
+      selectedPoint = { kind: 'play', move: dot.move, index: primaryNewIdx };
+      bending.at = { ...dot, index: primaryNewIdx, x: newMoveT, y: primaryNewY, t: newSceneT, held: false };
+      clock = newSceneT;
+    }
+  } else {
+    bending.by = [deltaY];
+    playBend(bending.start, bending.at, channel, deltaY);
+    const cv = sets[bending.at.move].edits.curves[bending.at.stored];
+    const pt = cv.points.find((p) => Math.abs(p.x - bending.at.x) < 1e-3);
+    if (pt) bending.at = { ...bending.at, y: bending.at.sign * pt.y };
+  }
   changed();
+}
+
+function addPlayPointAt(sceneT, targetVal) {
+  const p = playNow();
+  if (!p || !plotMap) return;
+  const wins = windows(p.result);
+  const w = wins.find((x) => sceneT >= x.from - 0.03 && sceneT <= x.to + 0.03) || wins[0];
+  if (!w) return;
+  const t = Math.max(w.from, Math.min(w.to, sceneT));
+  if (!works(channel, t)) {
+    $('hint').textContent = 'In the air nothing holds the hips at a height.';
+    hintUntil = performance.now() + 3500;
+    return;
+  }
+  const mt = +Math.max(0, Math.min(10, moveTimeAt(w, t))).toFixed(3);
+  const before = snapshot();
+  const both = $('alike').checked && /^[lr]_/.test(channel) ? [channel, (channel[0] === 'l' ? 'r' : 'l') + channel.slice(1)] : [channel];
+  const m = moveOf(w.name);
+  const baseIdx = Math.max(0, Math.min(plotMap.base.length - 1, Math.round(t * 60)));
+  let primaryIdx = null;
+  for (const c of both) {
+    const [stored, sign] = kept(w.name, c);
+    const cv = sets[w.name].edits.curves[stored];
+    const curOff = sign * evalOpenCurve(cv, mt, m.slots, m.step);
+    promoteMoveCurve(w, cv);
+    const off = targetVal === null ? curOff : targetVal - plotMap.base[baseIdx];
+    setCurvePoint(cv, mt, clampLimit(sign * off));
+    if (c === channel) primaryIdx = cv.points.findIndex((pt) => Math.abs(pt.x - mt) < 1e-3);
+  }
+  selectedPoint = primaryIdx !== null && primaryIdx >= 0 ? { kind: 'play', move: w.name, index: primaryIdx } : null;
+  clock = t;
+  remember(before);
+  changed(true);
+}
+
+function removePlayPoint(moveName, index, win) {
+  const [stored] = kept(moveName, channel);
+  const cv = sets[moveName].edits.curves[stored];
+  if (index < 0 || index >= cv.points.length) return;
+  const before = snapshot();
+  const ptX = cv.points[index].x;
+  const both = $('alike').checked && /^[lr]_/.test(channel) ? [channel, (channel[0] === 'l' ? 'r' : 'l') + channel.slice(1)] : [channel];
+  for (const c of both) {
+    const [st] = kept(moveName, c), cur = sets[moveName].edits.curves[st];
+    if (win) promoteMoveCurve(win, cur);
+    else cur.explicit = true;
+    const i = cur.points.findIndex((p) => Math.abs(p.x - ptX) < 1e-3);
+    if (i >= 0) cur.points.splice(i, 1);
+  }
+  const rem = sets[moveName].edits.curves[stored].points;
+  selectedPoint = rem.length ? { kind: 'play', move: moveName, index: Math.min(index, rem.length - 1) } : null;
+  hoverSlot = null;
+  remember(before);
+  changed(true);
+}
+
+function removeSelectedPlayPoint() {
+  if (!selectedPoint || selectedPoint.kind !== 'play') return;
+  const p = playNow(), w = p && windows(p.result).find((x) => x.name === selectedPoint.move);
+  removePlayPoint(selectedPoint.move, selectedPoint.index, w);
+}
+
+function dblClickPlayPlot(e) {
+  if (!playNow() || !plotMap) return;
+  const r = $('plot').getBoundingClientRect();
+  const t = plotTime(e);
+  const val = plotMap.hi - ((e.clientY - r.top - 6) / plotMap.H) * (plotMap.hi - plotMap.lo);
+  setPlaying(false);
+  addPlayPointAt(t, val);
+}
+
+function contextPlayPlot(e) {
+  const dot = playNow() && plotMap && nearestPlayDot(e);
+  if (dot) removePlayPoint(dot.move, dot.index, dot.win);
+}
+
+function activePlayMove() {
+  if (selectedPoint && selectedPoint.kind === 'play') return selectedPoint.move;
+  const p = playNow();
+  if (p) {
+    const w = windows(p.result).find((x) => clock >= x.from - 0.03 && clock <= x.to + 0.03);
+    if (w) return w.name;
+  }
+  return motion.moves[0] || null;
+}
+
+function setPlayFormula(mode) {
+  const p = playNow();
+  const wins = p ? windows(p.result) : [];
+  const targetMove = selectedPoint && selectedPoint.kind === 'play' ? selectedPoint.move : null;
+  const targetMoves = targetMove ? [targetMove] : motion.moves;
+  if (!targetMoves.length) return;
+  const before = snapshot();
+  const both = $('alike').checked && /^[lr]_/.test(channel) ? [channel, (channel[0] === 'l' ? 'r' : 'l') + channel.slice(1)] : [channel];
+  for (const m of targetMoves) {
+    const w = wins.find((x) => x.name === m);
+    for (const c of both) {
+      const [stored] = kept(m, c), cv = sets[m].edits.curves[stored];
+      if (mode !== 'smooth') {
+        if (w) promoteMoveCurve(w, cv);
+        else cv.explicit = true;
+      }
+      cv.mode = mode;
+    }
+  }
+  remember(before);
+  changed(true);
+}
+
+function showPlayPointBar() {
+  const m = activePlayMove(), j = partOf(channel);
+  if (!m || !j) return;
+  const [stored, sign] = kept(m, channel), cv = sets[m].edits.curves[stored];
+  $('formula').value = cv.mode;
+  const sel = selectedPoint && selectedPoint.kind === 'play' && selectedPoint.move === m ? selectedPoint : null;
+  const pt = sel && sel.index < cv.points.length ? cv.points[sel.index] : null;
+  $('remove-point').disabled = !pt;
+  $('zero-point').disabled = !pt || pt.y === 0;
+  $('pt-x').disabled = !pt;
+  $('pt-y').disabled = !pt;
+  $('pt-x-unit').textContent = ' s';
+  $('pt-y-unit').textContent = j.unit === 'deg' ? '°' : ' cm';
+  if (pt) {
+    if (document.activeElement !== $('pt-x')) $('pt-x').value = +pt.x.toFixed(3);
+    if (document.activeElement !== $('pt-y')) $('pt-y').value = +(sign * pt.y).toFixed(1);
+  } else {
+    $('pt-x').value = '';
+    $('pt-y').value = '';
+  }
+}
+
+function applyPlayPointInput(which) {
+  if (!selectedPoint || selectedPoint.kind !== 'play') return;
+  const m = selectedPoint.move, [stored] = kept(m, channel);
+  const cv0 = sets[m].edits.curves[stored];
+  const idx = selectedPoint.index;
+  if (idx < 0 || idx >= cv0.points.length) return;
+  const origX = cv0.points[idx].x;
+  const p = playNow(), w = p && windows(p.result).find((x) => x.name === m);
+  const both = $('alike').checked && /^[lr]_/.test(channel) ? [channel, (channel[0] === 'l' ? 'r' : 'l') + channel.slice(1)] : [channel];
+  const before = snapshot();
+  if (which === 'x') {
+    const raw = parseFloat($('pt-x').value);
+    if (!Number.isFinite(raw)) return;
+    const nx = +Math.max(0, Math.min(10, raw)).toFixed(3);
+    let primaryIdx = -1;
+    for (const c of both) {
+      const [st] = kept(m, c), cv = sets[m].edits.curves[st];
+      const wasHeld = isHeldCurve(m, cv);
+      if (w) promoteMoveCurve(w, cv);
+      else cv.explicit = true;
+      const i = wasHeld ? 0 : cv.points.findIndex((pt) => Math.abs(pt.x - origX) < 1e-3);
+      if (i >= 0) cv.points[i].x = nx;
+      cv.points = sortDedupPoints(cv.points);
+      if (c === channel) primaryIdx = cv.points.findIndex((pt) => Math.abs(pt.x - nx) < 1e-3);
+    }
+    selectedPoint = primaryIdx >= 0 ? { kind: 'play', move: m, index: primaryIdx } : null;
+    if (w) { const st = sceneTimeOf(w, nx, false); if (st !== null) clock = st; }
+  } else {
+    const raw = parseFloat($('pt-y').value);
+    if (!Number.isFinite(raw)) return;
+    for (const c of both) {
+      const [st, sg] = kept(m, c), cv = sets[m].edits.curves[st];
+      const i = cv.points.findIndex((pt) => Math.abs(pt.x - origX) < 1e-3);
+      if (i >= 0) cv.points[i].y = clampLimit(sg * raw);
+    }
+  }
+  remember(before);
+  changed(true);
 }
 
 function clearPlayChannel() {
   const before = snapshot();
-  for (const m of motion.moves) (sets[m].edits.curves[kept(m, channel)[0]] || []).fill(0);
+  for (const m of motion.moves) {
+    const [stored] = kept(m, channel);
+    sets[m].edits.curves[stored] = emptyMoveCurve(moveOf(m));
+  }
+  selectedPoint = null;
   remember(before);
   changed(true);
 }
@@ -522,7 +841,7 @@ function showPlay() {
       const name = make('span', { textContent: c.label }), b = make('button', { onclick: () => { select(c.name); refresh(); } }, name);
       b.setAttribute('role', 'option');
       b.setAttribute('aria-selected', c.name === channel);
-      if (motion.moves.some((m) => (sets[m].edits.curves[kept(m, c.name)[0]] || []).some(Boolean))) name.className = 'edited';
+      if (motion.moves.some((m) => isCurveEdited(sets[m].edits.curves[kept(m, c.name)[0]]))) name.className = 'edited';
       return b;
     }));
     $('plot-title').textContent = `${j.label} (+ is ${j.plus})`;
@@ -555,17 +874,24 @@ function showPlayEdits() {
   }
   for (const m of motion.moves) {
     for (const name of moveOf(m).joints) {
-      const [stored, sign] = kept(m, name), curve = sets[m].edits.curves[stored], v = curve.filter(Boolean).map((x) => sign * x);
-      if (!v.length) continue;
-      const j = partOf(name), most = v.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a));
+      const [stored, sign] = kept(m, name), cv = sets[m].edits.curves[stored];
+      if (!isCurveEdited(cv)) continue;
+      const v = cv.points.map((p) => sign * p.y).filter(Boolean);
+      const j = partOf(name), u = j.unit === 'deg' ? '°' : ' cm';
+      const most = v.length ? v.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a)) : 0;
+      const modeTag = cv.mode !== 'smooth' ? `, ${cv.mode}` : '';
+      const detail = cv.explicit
+        ? `${many(cv.points.length, 'point')}${modeTag}` + (most ? `, up to ${most > 0 ? '+' : ''}${most}${u}` : '')
+        : `${many(v.length, 'point')}, up to ${most > 0 ? '+' : ''}${most}${u}`;
       const words = motion.moves.length > 1 ? `${moveOf(m).label}: ${j.label.toLowerCase()}` : j.label;
-      item(words, `${many(v.length, 'point')}, up to ${most > 0 ? '+' : ''}${most}${j.unit === 'deg' ? '°' : ' cm'}`,
-        ['Show', () => { select(name); refresh(); }], ['Clear', clear(() => { curve.fill(0); })]);
+      item(words, detail,
+        ['Show', () => { select(name); refresh(); }], ['Clear', clear(() => { sets[m].edits.curves[stored] = emptyMoveCurve(moveOf(m)); selectedPoint = null; })]);
     }
   }
   if (items.length > 1) items.push(make('button', { textContent: 'Clear all of these', onclick: clear(() => {
     for (const m of motion.moves) sets[m].edits = emptyMove(moveOf(m));
     if (motion.gait) for (const n of TURNING) sets[motion.gait].edits.numbers[n] = 0;
+    selectedPoint = null;
   }) }));
   $('edits').replaceChildren(...(items.length ? items : ['None: the motion is what the code makes it.']));
 }

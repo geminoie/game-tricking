@@ -45,9 +45,10 @@ Our character is not a preview: after each change the tool runs the game's own s
 ## Editing a stride
 
 1. Drag a joint of our character, or a point on a curve. The back has two handles between the hips and the neck, one third and two thirds of the way up: drag them to change how it curves, or use the "Lower back", "Middle back" and "Upper back" curves. Both sides of the body change alike. "Neighbours that follow" sets how wide the change is.
-2. Use the sliders for the time each foot stays down, the steps per second, the landing spot and the distance between the feet.
-3. **Check for regressions** shows what the edit does to every other movement (see below).
-4. **Save to file** writes `assets/motion/run_edits.csv`. Nothing else is written.
+2. **Shaping a curve:** use the **Formula** menu above the plot to switch that curve between *Smooth (Catmull-Rom)*, *Linear*, *Ease (cubic)* and *Step (hold)*. Double-click anywhere on the plot (or press **+ Add point**) to add a control point at any phase; right-click a point, press **− Remove point**, or press `Delete`/`Backspace` to remove it. Hold `Shift` while dragging a point (or type into the **At** / **Offset** boxes below the plot) to move it horizontally as well as vertically.
+3. Use the sliders for the time each foot stays down, the steps per second, the landing spot and the distance between the feet.
+4. **Check for regressions** shows what the edit does to every other movement (see below).
+5. **Save to file** writes `assets/motion/run_edits.csv`. Nothing else is written.
 
 ```bash
 git diff assets/motion/run_edits.csv
@@ -55,7 +56,7 @@ cargo run --release        # play with the edit
 git commit -am "Lift the heel higher in the sprint"
 ```
 
-`Space` plays and pauses, the left and right arrows step through the stride, `Ctrl`/`Cmd` + `Z` undoes and `Ctrl`/`Cmd` + `S` saves.
+`Space` plays and pauses, the left and right arrows step through the stride, `Delete`/`Backspace` removes the selected point, `Ctrl`/`Cmd` + `Z` undoes and `Ctrl`/`Cmd` + `S` saves.
 
 ## Editing a jump, a trick or another single motion
 
@@ -64,8 +65,9 @@ git commit -am "Lift the heel higher in the sprint"
 The three figures are the motion without edits, with them, and both over the same spot. The curves run over the whole scene in seconds. The tinted part is the motion you're editing; the rest is its run-up and landing, which belong to other motions.
 
 1. Move to a moment and drag a joint of the orange figure, or drag a point on a curve. Drag beside the figure to turn the view.
-2. "Left and right alike" changes both arms or both legs. It is on for motions that are even, like a back flip.
-3. The sliders set how hard the push is and how long the wind-up takes.
+2. **Shaping a curve:** switch the **Formula** menu (*Smooth*, *Linear*, *Ease*, *Step*), double-click the plot or press **+ Add point** to add a point at any timestamp, right-click or press `Delete`/`Backspace`/**− Remove point** to remove a point, and `Shift`+drag (or edit **At** / **Offset** below the plot) to adjust its timing and offset directly.
+3. "Left and right alike" changes both arms or both legs. It is on for motions that are even, like a back flip.
+4. The sliders set how hard the push is and how long the wind-up takes.
 
 What you set is **where a joint aims**, not where it ends up. The muscles pull towards the new aim, and physics does the rest: a tighter tuck turns the flip faster, an arm that meets a leg stops there, and nothing pushes the body from outside. When a drag ends, the editor moves the aim on until the joint shows about what you dragged. It says so when the joint can't get there, because it is at its limit or has too little time.
 
@@ -123,13 +125,14 @@ The results are in `target/motion-editor/`, which git ignores, and are replaced 
 Every edited point is one line. Values are offsets added to what the code produces, so an empty file changes nothing.
 
 ```text
+curve,<walk|jog|sprint|move>,<channel>,<smooth|linear|ease|step>
 key,<walk|jog|sprint>,<channel>,<phase>,<offset in deg or cm>
 number,<walk|jog|sprint>,<contact_time|step_rate|landing_ahead|step_width|turn_lean|turn_rate>,<offset>
 joint,<move>,<channel>,<seconds since it began>,<offset in deg or cm>
 number,<move>,<push_strength|wind_up|notice|pace|hands_early|hand_height|hands_apart|wall_distance>,<offset in %, s or cm>
 ```
 
-For the first two, phase 0 is that side's foot landing, 0.5 the other foot's. Between the speeds of the walk (1.1 m/s), the jog (1.8 m/s) and the sprint (5.8 m/s) the neighbouring sets blend. `src/motion_edits.rs` reads the file and lists the channels; the points of a move are 0.05 s apart, those of a get up 0.1 s of its recording at the usual pace. `src/move_edits.rs` does so for the moves, and says how to make another motion editable.
+For strides (`key`), phase 0 is that side's foot landing and 0.5 is the other foot's; between the speeds of the walk (1.1 m/s), the jog (1.8 m/s) and the sprint (5.8 m/s) the neighbouring sets blend. A `curve` line is optional and only written when you change a curve's interpolation formula or add/remove/reposition its control points; without one, points sit on the default grid (8 or 16 points per stride, 0.05 s apart for moves, 0.1 s for getting up) with smooth Catmull-Rom interpolation. `src/motion_edits.rs` reads the file and lists the channels; `src/move_edits.rs` handles single moves and explains how to make another motion editable.
 
 When the running code itself changes, saved offsets sit on top of the new motion. "Your edits" shows for each curve how far it is from the recording with and without the edit, in red when the motion would be closer without it, so an edit the code has caught up with is easy to find and clear.
 

@@ -268,7 +268,7 @@ struct FootPlan {
 }
 
 /// Per-foot plan, stepped once per simulation frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FootLockSolver {
     feet: [FootPlan; 2],
     weight: f32,
@@ -430,7 +430,7 @@ impl FootLockSolver {
         // profile's pose and planted feet never slide.
         let profile_duty = duty_factor_for(speed, leg_len)
             - 0.04 * crate::gait_profile::sprint_share(speed, leg_len);
-        let edit = self.edit;
+        let edit = self.edit.clone();
         let longer = edit.number(Number::ContactTime) * rate;
         let duty = if longer == 0.0 { profile_duty } else { (profile_duty + longer).clamp(0.12, 0.49) };
         // With an edited ground time the profile's stance and swing stretch or shrink to fit it.

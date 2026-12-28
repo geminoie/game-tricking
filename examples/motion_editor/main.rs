@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use check::Check;
 use cycle::{Cycle, JOINTS};
-use game_tricking::motion_edits::{Channel, Gait, Number, RunEdits, Sides, CURVE_LIMIT, SLOTS};
+use game_tricking::motion_edits::{Channel, CurveMode, Gait, Number, RunEdits, Sides, CURVE_LIMIT, SLOTS};
 use recording::Recording;
 
 const EDITS_FILE: &str = "assets/motion/run_edits.csv";
@@ -150,8 +150,12 @@ impl Editor {
         let gaits = self.base.iter().map(|(g, base)| {
             format!("{{\"name\":\"{}\",\"base\":{},\"recording\":{}}}", g.name(), base.to_json(), self.recording_json(*g))
         });
+        let modes = CurveMode::ALL
+            .iter()
+            .map(|m| format!("{{\"name\":{},\"label\":{}}}", quote(m.name()), quote(m.label())));
         Ok(format!(
-            "{{\"slots\":{SLOTS},\"limit\":{CURVE_LIMIT},\"file\":\"{EDITS_FILE}\",\"joints\":[{}],\"channels\":[{}],\"numbers\":[{}],\"gaits\":[{}],{},\"list\":[{}],\"saved\":{}}}",
+            "{{\"slots\":{SLOTS},\"limit\":{CURVE_LIMIT},\"file\":\"{EDITS_FILE}\",\"curve_modes\":[{}],\"joints\":[{}],\"channels\":[{}],\"numbers\":[{}],\"gaits\":[{}],{},\"list\":[{}],\"saved\":{}}}",
+            list(modes.collect()),
             list(JOINTS.iter().map(|j| format!("\"{j}\"")).collect()),
             list(channels.collect()),
             list(numbers.collect()),

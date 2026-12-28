@@ -26,13 +26,11 @@ use rapier3d::prelude::{Rotation, Vector};
 use crate::character::RigBone;
 use crate::falling::{FallPhase, JointPose, LandingForecast};
 use crate::get_up::BonePose;
+use crate::motion_edits::{format_x, Curve, CurveMode};
 use crate::physics::{LimbInput, ParkourWorld, PhysicsTelemetry};
 use crate::push_off::PushPhase;
 use crate::walls::{AtWall, AT_ARMS_LENGTH};
 use crate::subconscious::{clamp_limit, AnatomicalJointLimits, CoordinatedPoseTargets};
-
-/// The most points a curve can have.
-const MOST_SLOTS: usize = 50;
 /// Muscles take about this long to follow, so an edit starts to pull this much before the moment it
 /// is meant for (s).
 const LEAD: f32 = 0.06;
@@ -210,8 +208,14 @@ pub const JOINT_LIMIT: f32 = 120.0;
 
 #[derive(Debug, Clone, PartialEq)]
 struct MoveEdit {
-    curves: [[f32; MOST_SLOTS]; JOINTS],
+    curves: [Curve; JOINTS],
     efforts: [f32; Effort::ALL.len()],
+}
+
+impl Default for MoveEdit {
+    fn default() -> Self {
+        Self { curves: std::array::from_fn(|_| Curve::default()), efforts: [0.0; Effort::ALL.len()] }
+    }
 }
 
 /// The edits of every move that has some.
@@ -227,8 +231,7 @@ impl MoveEdits {
 
     fn entry(&mut self, m: Move) -> &mut MoveEdit {
         let i = self.moves.iter().position(|(k, _)| *k == m).unwrap_or_else(|| {
-            let none = MoveEdit { curves: [[0.0; MOST_SLOTS]; JOINTS], efforts: [0.0; Effort::ALL.len()] };
-            self.moves.push((m, none));
+            self.moves.push((m, MoveEdit::default()));
             self.moves.len() - 1
         });
         &mut self.moves[i].1
@@ -241,16 +244,7 @@ impl MoveEdits {
     /// Offset of a joint `time` seconds into the move (degrees or cm).
     pub fn at(&self, m: Move, j: Joint, time: f32) -> f32 {
         let Some(e) = self.get(m) else { return 0.0 };
-        let k = &e.curves[j as usize];
-        if m.slots() == 1 {
-            return k[0];
-        }
-        let x = (time / m.step()).max(0.0);
-        let (i, u) = (x as usize, x.fract());
-        // (Level before the first point, nothing after the last.)
-        let v = |d: usize| k.get((i + d).max(1) - 1).copied().unwrap_or(0.0);
-        let (a, b, c, d) = (v(0), v(1), v(2), v(3));
-        b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
+        e.curves[j as usize].eval_open(time, m.slots(), m.step())
     }
 
     /// Offset of a joint during `m`, respecting mirroring and weight (degrees or cm).
@@ -267,31 +261,55 @@ impl MoveEdits {
     ) -> Result<(), String> {
         let m = f.get(1).and_then(|m| Move::from_name(m)).ok_or("unknown move")?;
         match (f[0], f.len()) {
+            ("curve", 4) => {
+                let j = Joint::from_name(f[2]).filter(|j| m.joints().any(|k| k == *j));
+                let j = j.ok_or("unknown joint for this move")?;
+                let mode = CurveMode::from_name(f[3]).ok_or("unknown curve mode")?;
+                let curve = &mut self.entry(m).curves[j as usize];
+                curve.mode = mode;
+                curve.explicit = true;
+            }
             ("joint", 5) => {
                 let j = Joint::from_name(f[2]).filter(|j| m.joints().any(|k| k == *j));
                 let j = j.ok_or("unknown joint for this move")?;
-                let step = m.step();
-                let x = value(f[3], 10.0)? / step;
-                let slot = x.round();
-                if (x - slot).abs() > 0.01 || slot < 0.0 || slot >= m.slots() as f32 {
-                    let last = (m.slots() - 1) as f32 * step;
-                    return Err(format!("time must be a multiple of {step} from 0 to {last:.2}"));
+                let t = value(f[3], 10.0)?;
+                if t < 0.0 {
+                    return Err("time must be from 0 to 10".into());
                 }
-                self.entry(m).curves[j as usize][slot as usize] = value(f[4], JOINT_LIMIT)?;
+                let v = value(f[4], JOINT_LIMIT)?;
+                let step = m.step();
+                let x = t / step;
+                let slot = x.round();
+                let on_grid = (x - slot).abs() <= 0.01 && slot >= 0.0 && slot < m.slots() as f32;
+                let curve = &mut self.entry(m).curves[j as usize];
+                if !on_grid {
+                    curve.explicit = true;
+                }
+                curve.set_point(t, v);
             }
             ("number", 4) => {
                 let e = Effort::from_name(f[2]).filter(|e| m.efforts().contains(e));
                 let e = e.ok_or("unknown number for this move")?;
                 self.entry(m).efforts[e as usize] = value(f[3], e.limit())?;
             }
-            _ => return Err("expected joint,move,channel,seconds,offset or number,move,name,offset".into()),
+            _ => return Err("expected joint,move,channel,seconds,offset, curve,move,channel,mode, or number,move,name,offset".into()),
         }
         Ok(())
     }
 
     /// Drops moves that have only zeros.
     pub(crate) fn tidy(&mut self) {
-        self.moves.retain(|(_, e)| e.efforts.iter().chain(e.curves.iter().flatten()).any(|v| *v != 0.0));
+        for (_, e) in &mut self.moves {
+            for curve in &mut e.curves {
+                if !curve.explicit {
+                    curve.points.retain(|p| p.y != 0.0);
+                }
+                curve.sort_and_dedup();
+            }
+        }
+        self.moves.retain(|(_, e)| {
+            e.efforts.iter().any(|v| *v != 0.0) || e.curves.iter().any(|c| !c.is_empty_edit())
+        });
         self.moves.sort_by_key(|(m, _)| *m as usize);
     }
 
@@ -301,8 +319,18 @@ impl MoveEdits {
                 let _ = writeln!(s, "number,{},{},{}", m.name(), n.name(), e.efforts[*n as usize]);
             }
             for j in Joint::ALL {
-                for (i, v) in e.curves[*j as usize].iter().enumerate().filter(|(_, v)| **v != 0.0) {
-                    let _ = writeln!(s, "joint,{},{},{:.2},{v}", m.name(), j.name(), i as f32 * m.step());
+                let curve = &e.curves[*j as usize];
+                if curve.explicit {
+                    let _ = writeln!(s, "curve,{},{},{}", m.name(), j.name(), curve.mode.name());
+                    for p in &curve.points {
+                        let _ = writeln!(s, "joint,{},{},{},{}", m.name(), j.name(), format_x(p.x), p.y);
+                    }
+                } else {
+                    for p in &curve.points {
+                        if p.y != 0.0 {
+                            let _ = writeln!(s, "joint,{},{},{},{}", m.name(), j.name(), format_x(p.x), p.y);
+                        }
+                    }
                 }
             }
         }
