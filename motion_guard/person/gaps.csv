@@ -1,0 +1,22 @@
+# How far each scene was outside what real people do when this was last noted: scene, number, gap.
+# Written by `cargo motion-guard note-gaps`. It approves nothing: it only lets the guard tell a gap
+# that grows from one that is known.
+corkscrew,arms_back,61.25
+corkscrew,tuck_knees,39.02
+corkscrew,pose_wind_up,29.81
+front-flip,arms_back,82.33
+front-flip,arms_up,84.88
+front-flip,take_off_lean,35.10
+front-flip,air_time,0.22
+front-flip,hips_rise,85.48
+front-flip,tuck_knees,25.60
+front-flip,turned_three_quarters,48.38
+front-flip,pose_wind_up,37.56
+front-flip,pose_air,24.04
+front-flip,pose_landing,32.21
+back-flip,arms_up,59.93
+back-flip,hips_rise,52.71
+back-flip,touchdown_lean,65.50
+back-flip,pose_wind_up,23.56
+back-flip,pose_air,21.29
+back-flip,pose_landing,35.26

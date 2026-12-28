@@ -8,12 +8,13 @@
 //! cargo motion-guard check                   only the numbers, in seconds
 //! cargo motion-guard approve jog --by NAME [--note TEXT]
 //! cargo motion-guard record fall-trip        keep the motion to compare with, without approval
+//! cargo motion-guard note-gaps               note how far each scene is from real people
 //! cargo motion-guard list
 //! ```
 //!
 //! Options: `--no-game` leaves out the pictures in the game's graphics, `--changed` makes videos
-//! only of scenes that changed or broke, `--baseline DIR` compares with another folder, `--out
-//! DIR` writes elsewhere, `--edits FILE` plays with the running edits in FILE instead of the saved
+//! only of scenes that changed or broke, `--baseline DIR` compares with another folder, `--people
+//! DIR` with other people than those in `motion_guard/person/`, `--out DIR` writes elsewhere, `--edits FILE` plays with the running edits in FILE instead of the saved
 //! ones, and `--before FILE` compares scenes that have no kept version with the same game under the
 //! edits in FILE. Exits with 1 when a scene changed or broke.
 //!
@@ -33,6 +34,7 @@ pub mod game;
 pub mod list;
 pub mod measure;
 mod page;
+pub mod person;
 mod player_view;
 #[allow(dead_code)]
 #[path = "../motion_editor/recording.rs"]
@@ -55,6 +57,7 @@ struct Options {
     ids: Vec<String>,
     out: PathBuf,
     baseline: PathBuf,
+    people: PathBuf,
     game: bool,
     only_changed: bool,
     by: String,
@@ -75,6 +78,7 @@ fn options(args: Vec<String>) -> Result<Options, String> {
         ids: Vec::new(),
         out: repo.join("target/motion-guard"),
         baseline: compare::folder(repo),
+        people: person::folder(repo),
         game: true,
         only_changed: false,
         by: String::new(),
@@ -84,7 +88,7 @@ fn options(args: Vec<String>) -> Result<Options, String> {
     };
     let mut args = args.into_iter().peekable();
     if let Some(first) = args.peek() {
-        if ["run", "check", "approve", "record", "list", "help"].contains(&first.as_str()) {
+        if ["run", "check", "approve", "record", "note-gaps", "list", "help"].contains(&first.as_str()) {
             o.command = args.next().unwrap();
         }
     }
@@ -93,6 +97,7 @@ fn options(args: Vec<String>) -> Result<Options, String> {
         match a.as_str() {
             "--out" => o.out = value()?.into(),
             "--baseline" => o.baseline = value()?.into(),
+            "--people" => o.people = value()?.into(),
             "--by" => o.by = value()?,
             "--note" => o.note = value()?,
             "--edits" => o.edits = read_edits(&value()?)?,
@@ -212,27 +217,50 @@ fn store(o: &Options, approve: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Keeps how far the scenes are from real people now, so that the guard can tell when it gets worse.
+fn note_gaps(o: &Options) -> Result<ExitCode, String> {
+    let mut gaps = person::Gaps::load(&o.people);
+    for (r, s) in scenes(&o.ids)?.iter().filter(|(r, _)| !r.like.is_empty()) {
+        let takes = person::load(&o.people, &r.id)?;
+        let now = person::compare(r, &s.play(0.0, &o.edits).track, &takes, &gaps).map_err(|e| format!("{}: {e}", r.id))?;
+        gaps.note(&r.id, &now);
+        println!("{}: {} of {} numbers are unlike a real person", r.id, now.iter().filter(|l| l.unlike()).count(), now.len());
+        for l in now.iter().filter(|l| l.unlike()) {
+            println!("  {}", l.line());
+        }
+    }
+    gaps.save(&o.people).map_err(|e| format!("{}: {e}", o.people.display()))?;
+    println!("\nNoted in {}. This approves nothing.", o.people.join("gaps.csv").display());
+    Ok(ExitCode::SUCCESS)
+}
+
 fn guard(o: &Options, pictures: bool) -> Result<ExitCode, String> {
     let list = scenes(&o.ids)?;
-    let played: Vec<(Played, Result<(Option<Baseline>, compare::Outcome), String>)> =
+    let gaps = person::Gaps::load(&o.people);
+    let played: Vec<(Played, Result<(Option<Baseline>, Vec<person::Take>, compare::Outcome), String>)> =
         side_by_side(&list, cores(), |(r, s)| {
             let p = s.play(0.0, &o.edits);
             let values = measure::measure(s, &p);
             let judged = Baseline::load(&o.baseline, &r.id).map(|b| {
                 let b = b.or_else(|| o.before.as_ref().map(|edits| Baseline::stand_in(s, edits)));
                 let starts = compare::starts(s, &p, b.as_ref());
-                let outcome = compare::judge(s, r, &p, &values, starts.as_ref(), b.as_ref());
-                (b, outcome)
+                let mut outcome = compare::judge(s, r, &p, &values, starts.as_ref(), b.as_ref());
+                let takes = person::load(&o.people, &r.id)?;
+                let approved = b.as_ref().is_some_and(|b| b.approved);
+                outcome.beside_people(person::compare(r, &p.track, &takes, &gaps), approved);
+                Ok((b, takes, outcome))
             });
+            let judged = judged.and_then(|j: Result<_, String>| j);
             (p, judged)
         });
     let mut entries = Vec::new();
     let mut tracks = Vec::new();
     let mut scenes = Vec::new();
     for ((req, scene), (p, judged)) in list.into_iter().zip(played) {
-        let (base, outcome) = judged?;
+        let (base, takes, outcome) = judged?;
         println!("{:<12} {:<20} {}", outcome.verdict.word(), req.id, outcome.reasons.first().map_or("", String::as_str));
-        entries.push(Entry { req, base, outcome, video: false, sheet: false });
+        let flight = if takes.is_empty() { None } else { person::flight(&p.track) };
+        entries.push(Entry { req, base, takes, flight, outcome, video: false, sheet: false });
         tracks.push(p.track);
         scenes.push(scene);
     }
@@ -301,6 +329,7 @@ fn draw(o: &Options, entries: &mut [Entry], tracks: &[track::Track], scenes: &[&
             base: e.base.as_ref(),
             outcome: &e.outcome,
             recorded: recorded.as_ref(),
+            person: e.takes.first(),
             blocks: scenes[i].blocks(&tracks[i]),
             film: [there(true), there(false).filter(|_| e.outcome.verdict.needs_a_look())],
         };
@@ -331,6 +360,7 @@ pub fn command(args: Vec<String>) -> ExitCode {
         "check" => guard(&o, false),
         "approve" => store(&o, true),
         "record" => store(&o, false),
+        "note-gaps" => note_gaps(&o),
         "list" => {
             for (r, _) in scenes(&o.ids)? {
                 println!("{:<20} {}", r.id, r.title);
@@ -338,7 +368,7 @@ pub fn command(args: Vec<String>) -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         _ => {
-            println!("cargo motion-guard [run | check | approve | record | list] [scene ...] [options]\nSee docs/MOTION_GUARD.md.");
+            println!("cargo motion-guard [run | check | approve | record | note-gaps | list] [scene ...] [options]\nSee docs/MOTION_GUARD.md.");
             Ok(ExitCode::SUCCESS)
         }
     });

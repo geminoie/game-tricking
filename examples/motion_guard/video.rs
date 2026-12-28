@@ -15,6 +15,7 @@ use super::draw::{fit, text_width, Area, Canvas, Color};
 use super::game::{self, Block};
 use super::list::Requirement;
 use super::measure::{self, hips};
+use super::person::{self, Flight, Likeness, Take};
 use super::player_view::Eye;
 use super::scenario::{Kind, Scenario, View};
 use super::track::*;
@@ -236,6 +237,8 @@ pub struct Material<'a> {
     pub base: Option<&'a Baseline>,
     pub outcome: &'a Outcome,
     pub recorded: Option<&'a Cycle>,
+    /// A real person doing the scene's trick.
+    pub person: Option<&'a Take>,
     pub blocks: Vec<Block>,
     /// Raw pictures of the current and the approved character in the game.
     pub film: [Option<PathBuf>; 2],
@@ -294,6 +297,8 @@ struct Scene<'a> {
     start: f32,
     end: f32,
     leg: f32,
+    /// The person, the game's own flight, and how far to turn the person to face the same way.
+    person: Option<(&'a Take, Flight, Quat)>,
 }
 
 impl<'a> Scene<'a> {
@@ -311,7 +316,11 @@ impl<'a> Scene<'a> {
         }
         let j = m.now.frames[0].pose.joints();
         let leg = (j[HIP[0]] - j[KNEE[0]]).length() + (j[KNEE[0]] - j[ANKLE[0]]).length();
-        Self { m, align, start, end, leg }
+        let person = m.person.and_then(|p| {
+            let f = person::flight(m.now)?;
+            Some((p, f, person::facing(m.now, f, &p.track, p.flight)))
+        });
+        Self { m, align, start, end, leg, person }
     }
 
     /// The approved version's own time when the current one is at `t`.
@@ -377,6 +386,11 @@ impl<'a> Scene<'a> {
             let name = format!("Real person, {:.1} m/s", r.speed);
             out.push(Panel { name, t, color: RECORDED[1], center: at, eyes: vec![], figures: vec![(s, RECORDED, thin)] });
         }
+        if let Some((take, flight, turn)) = self.person {
+            let (pose, planted) = person::beside(take, flight, turn, t, Self::center(self.m.now, t));
+            let figures = vec![(Stick::of(&pose, planted), RECORDED, thin)];
+            out.push(Panel { name: "Real person".into(), t, color: RECORDED[1], center: pose.pelvis, eyes: vec![], figures });
+        }
         let now = Self::stick(self.m.now, t);
         let here = Self::center(self.m.now, t);
         let eye = self.m.now.eye(t).map(|e| (e, NOW));
@@ -412,6 +426,12 @@ impl<'a> Scene<'a> {
             out.push(Panel { name: "Both".into(), t, color: INK, center: here, eyes, figures: both });
         } else {
             out.push(now);
+            if let Some((take, flight, turn)) = self.person {
+                let (pose, planted) = person::beside(take, flight, turn, t, here);
+                let person = (Stick::of(&pose, planted), RECORDED, 0.85 * thin);
+                let figures = vec![person, (Self::stick(self.m.now, t), NOW, 0.55 * thin)];
+                out.push(Panel { name: "Both".into(), t, color: INK, center: here, eyes: vec![], figures });
+            }
         }
         out
     }
@@ -446,6 +466,7 @@ impl<'a> Scene<'a> {
                 match self.align.lined_up() {
                     true if wide > 400.0 => "Both, lined up at every landing",
                     true => "Both, lined up by step",
+                    false if self.m.base.is_none() => "Both, lined up at take-off",
                     false => "Both, at the same moment",
                 }
             } else {
@@ -485,7 +506,20 @@ impl<'a> Scene<'a> {
         let mut rows: Vec<&Row> = self.m.outcome.rows.iter().collect();
         rows.sort_by_key(|r| (!r.breaks, !r.changed, r.limit.is_none()));
         let wide = (W as f32 - 32.0) / 4.0;
-        for (i, r) in rows.iter().take(8).enumerate() {
+        let cell = |i: usize| (22.0 + (i % 4) as f32 * wide, y0 + 22.0 + (i / 4) as f32 * 50.0);
+        // Where it isn't like a real person, then the guard's own numbers.
+        let mut people: Vec<&Likeness> = self.m.outcome.people.iter().filter(|l| l.unlike()).collect();
+        people.sort_by_key(|l| !l.worse());
+        people.truncate(6);
+        for (i, l) in people.iter().enumerate() {
+            let (x, y) = cell(i);
+            c.text(x, y, &fit(person::find(l.key).map_or(l.key, |t| t.name), 14.0, false, wide - 16.0), 14.0, false, SOFT);
+            let col = if l.worse() { RED } else { verdict_color(Verdict::KnownFault) };
+            let x = c.text(x, y + 21.0, &l.words(l.now), 18.0, true, col);
+            let who = if l.key.starts_with("pose_") { format!("at most {}", l.words(l.margin)) } else { format!("person {}", l.range()) };
+            c.text(x + 10.0, y + 20.0, &format!("({who})"), 13.0, false, RECORDED[1]);
+        }
+        for (i, r) in rows.iter().take(8 - people.len()).enumerate().map(|(i, r)| (i + people.len(), r)) {
             let x = 22.0 + (i % 4) as f32 * wide;
             let y = y0 + 22.0 + (i / 4) as f32 * 50.0;
             let name = measure::number(r.key).map_or(r.key, |n| n.name);

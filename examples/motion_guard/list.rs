@@ -1,6 +1,7 @@
 //! Reads `motion_guard/requirements.md`, the one list of what the movement has to do.
 
 use super::measure::{self, Values};
+use super::person;
 
 pub struct Requirement {
     pub id: String,
@@ -11,6 +12,8 @@ pub struct Requirement {
     pub look_for: String,
     pub asked: String,
     pub limits: Vec<Limit>,
+    /// How far a number may be outside what the people on file do (see `person.rs`).
+    pub like: Vec<(&'static str, f32)>,
 }
 
 /// `key` must stay between the two values.
@@ -65,6 +68,13 @@ fn limit(text: &str) -> Result<Limit, String> {
     Ok(Limit { key, min, max })
 }
 
+/// `arms_up 25`: at most 25 outside what the people on file do.
+fn like(text: &str) -> Result<(&'static str, f32), String> {
+    let (key, margin) = text.split_once(' ').ok_or(format!("can't read `{text}`: expected a number's name and how far off it may be"))?;
+    let key = person::find(key).ok_or(format!("`{key}` is not a number the guard compares with a person"))?.key;
+    Ok((key, margin.trim().parse().map_err(|_| format!("can't read `{text}`"))?))
+}
+
 pub fn parse(text: &str) -> Result<Vec<Requirement>, String> {
     let mut out: Vec<Requirement> = Vec::new();
     let mut group = String::new();
@@ -80,6 +90,7 @@ pub fn parse(text: &str) -> Result<Vec<Requirement>, String> {
                 look_for: String::new(),
                 asked: String::new(),
                 limits: Vec::new(),
+                like: Vec::new(),
             });
         } else if let Some(rest) = line.strip_prefix("## ") {
             group = rest.trim().into();
@@ -92,6 +103,11 @@ pub fn parse(text: &str) -> Result<Vec<Requirement>, String> {
                 "Limits" => {
                     for l in value.split(',').map(|l| l.trim().trim_matches('`')).filter(|l| !l.is_empty()) {
                         r.limits.push(limit(l).map_err(at)?);
+                    }
+                }
+                "Like a person" => {
+                    for l in value.split(',').map(|l| l.trim().trim_matches('`')).filter(|l| !l.is_empty()) {
+                        r.like.push(like(l).map_err(at)?);
                     }
                 }
                 _ => return Err(at(format!("unknown line `{name}`"))),

@@ -79,13 +79,13 @@ Each entry starts with the scene's id. A limit is written `number min..max`, `nu
 ### jump-standing: A jump from standing
 - **Wanted:** The character crouches first, jumps, and lands on both feet with bending knees.
 - **Look for:** Taking off without a crouch, a stiff landing, bracing for a fall on the way up.
-- **Limits:** `crouch >= 10`, `rise 50..110`, `braced_going_up = 0`, `landing_tilt <= 15`, `fell = 0`
+- **Limits:** `crouch >= 10`, `rise 50..110`, `braced_going_up = 0`, `landing_tilt <= 15`, `fell = 0`, `falls_at 13.5..15.5`, `off_free_fall <= 1.5`
 - **Asked:** Dec 23 and 24, 2026.
 
 ### jump-running: A jump from a run
 - **Wanted:** The jump keeps the speed of the run, and the character lands running.
 - **Look for:** A stop before or after the jump, a stumble, bracing for a fall on the way up.
-- **Limits:** `rise 40..120`, `braced_going_up = 0`, `fell = 0`
+- **Limits:** `rise 40..120`, `braced_going_up = 0`, `fell = 0`, `falls_at 13.5..15.5`, `off_free_fall <= 1.5`
 - **Asked:** Dec 23 and 24, 2026, as for the jump from standing.
 
 ### push-midair: Pushing with no ground under the feet
@@ -163,37 +163,40 @@ Each entry starts with the scene's id. A limit is written `number min..max`, `nu
 ### cart-full: Cart-Full
 - **Wanted:** A cartwheel over straight arms (no foot slide on entry) with a light push off the hands snapping onto both feet, an explosive two-foot jump into a full twist with arms wrapped and legs together, and a landing on the feet looking down with forward spine bend.
 - **Look for:** Feet sliding on entry, a big rocket jump straight off the hands instead of off both feet, legs or knees that snap to another pose, a twist that starts or stops in mid-air without a cause, a dangling head on landing, being stood up after a crooked landing.
-- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `twist >= 165`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `twist >= 165`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
 - **Asked:** Dec 24, 2026; updated Dec 25, 2026 (light hand push, explosive jump off both feet).
 
 ### corkscrew: Corkscrew
 - **Wanted:** Off one leg with a swinging kick, over backward while twisting once round, arms wrapped, and down on the feet.
 - **Look for:** A twist without a flip or a flip without a twist, arms that open early, being stood up after a crooked landing.
-- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 200`, `twist >= 220`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 200`, `twist >= 220`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
+- **Like a person:** `wind_up_knee 25`, `arms_back 35`, `arms_up 35`, `take_off_lean 20`, `tuck_knees 30`, `pose_wind_up 18`
 - **Asked:** Dec 24, 2026: named for the guard.
 
 ### front-flip: Front flip
 - **Wanted:** Out of a run, forward over in a tuck, opening in time to land on the feet.
 - **Look for:** A tuck that opens too late, a rotation that stops or speeds up by itself, being stood up after a crooked landing.
-- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
+- **Like a person:** `wind_up_knee 20`, `arms_back 30`, `arms_up 30`, `take_off_lean 15`, `air_time 0.12`, `hips_rise 20`, `tuck_hips 40`, `tuck_knees 25`, `turned_quarter 25`, `turned_half 30`, `turned_three_quarters 35`, `touchdown_lean 45`, `landing_knee 25`, `pose_wind_up 15`, `pose_air 20`, `pose_landing 27`
 - **Asked:** Dec 24, 2026: named for the guard.
 
 ### back-flip: Back flip
 - **Wanted:** From standing: arms up, an arched take-off, backward over in a tuck, and down on the feet.
 - **Look for:** Feet that sink into the floor on landing, a rotation that stops or speeds up by itself, being stood up after a crooked landing.
-- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
+- **Like a person:** `wind_up_knee 20`, `arms_back 30`, `arms_up 30`, `take_off_lean 15`, `air_time 0.12`, `hips_rise 20`, `tuck_hips 40`, `tuck_knees 25`, `turned_quarter 25`, `turned_half 30`, `turned_three_quarters 35`, `touchdown_lean 45`, `landing_knee 25`, `pose_wind_up 15`, `pose_air 20`, `pose_landing 27`
 - **Asked:** Dec 24, 2026: named for the guard.
 
 ### side-flip: Side flip
 - **Wanted:** Out of a run, sideways over in a tuck, and down on the feet.
 - **Look for:** The same as for the front flip.
-- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `flip >= 210`, `braced_going_up = 0`, `peak 1.6..2.6`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
 - **Asked:** Included because the game has it.
 
 ### butterfly-twist: Butterfly twist
 - **Wanted:** Out of a run with the chest dipped, a full twist with the body close to level, and down on the feet.
 - **Look for:** Going over head first instead of level (that is a corkscrew), arms that open early.
-- **Limits:** `recognised = 1`, `fell = 0`, `twist >= 220`, `braced_going_up = 0`, `righted_from <= 35`, `into_floor <= 10`
+- **Limits:** `recognised = 1`, `fell = 0`, `twist >= 220`, `braced_going_up = 0`, `righted_from <= 35`, `into_floor <= 10`, `falls_at 13.5..17`, `off_free_fall <= 3`
 - **Asked:** Included because the game has it.
 
 ### wall-kick-flip: Wall-kick flip

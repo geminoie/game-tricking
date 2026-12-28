@@ -9,6 +9,7 @@ cargo motion-guard                    # everything; then open target/motion-guar
 cargo motion-guard jog cart-full      # only these scenes
 cargo motion-guard check              # only the numbers: about 15 seconds once it is built
 cargo motion-guard list               # the scenes
+cargo motion-guard note-gaps          # keep how far the tricks are from real people today
 ```
 
 The videos need [ffmpeg](https://ffmpeg.org); without it there are only the contact sheets. The pictures in the game's graphics need Vulkan, Metal
@@ -25,8 +26,8 @@ compares scenes that have no kept version with the same game under the edits in 
 |---|---|
 | `SAME` | It moves like the version kept in `motion_guard/baseline/`, and keeps its limits. |
 | `CHANGED` | It moves differently, but breaks no limit that the kept version keeps. Somebody has to look. |
-| `BROKEN` | It breaks a limit that the kept version keeps. |
-| `KNOWN FAULT` | It breaks a limit, and the kept version breaks it too. |
+| `BROKEN` | It breaks a limit that the kept version keeps, or any limit if no version is kept, or it moved further away from [what real people do](#beside-real-people). |
+| `KNOWN FAULT` | It breaks a limit, and the kept version breaks it too. Or no version is kept, and it is as unlike a real person as when that was noted. |
 | `NEW` | There is no kept version yet. |
 
 `CHANGED` and `BROKEN` end with exit code 1. "Differently" means more than the scene varies by
@@ -54,6 +55,37 @@ Each video shows the approved version (blue), the current one (orange) and both 
 first at normal speed and then four times slower, with the numbers underneath and the game's own
 picture beside them. The jog also shows the recorded person. The sprint does so only on a computer
 that has the recording: its licence keeps it out of this repository.
+
+### Beside real people
+
+The approved version can't tell whether a motion is right, and a trick that nobody approved has none. So some
+scenes also have real people on file, in `motion_guard/person/SCENE/`, as poses on the character's own bones:
+
+| Scene | On file |
+|---|---|
+| `back-flip` | one from a video, three motion-capture takes of two people |
+| `front-flip` | one from a video |
+| `corkscrew` | the run-up and take-off of a double cork, from a video |
+
+- **What is compared:** the line "Like a person" in the requirement. For example `arms_up 30`: the arms may be raised at
+  take-off up to 30° less than the least, or more than the most, of the people on file. The `pose_` numbers are the average
+  distance of all joints from the nearest person's, with both taking off and touching down together.
+- **What fails:** `motion_guard/person/gaps.csv` keeps how far off each number was when that was last noted. A gap that stays is
+  only reported. One that grows by more than half its margin, or a new one, is `BROKEN`.
+- **When it comes closer,** the report says so. `cargo motion-guard note-gaps SCENE` then keeps the smaller gap. Don't run it to
+  hide one that grew.
+- **It approves nothing.** An approved scene stays approved however far it is from the people on file.
+- **Style is not a fault.** The game pulls bodies down at 14.5 m/s², half as much again as the Earth, and jumps higher to make up for it.
+  "Hips rise" is therefore off in every trick. Whether that is right is for a person to say.
+
+The videos then show the person in green, the game in orange, and both over each other.
+[The skill `video-to-motion-reference`](../.agents/skills/video-to-motion-reference/SKILL.md) says how to make such a take from a
+new video, how good the poses are, and where these come from.
+
+### Free fall
+
+In the air nothing may pull at the body but gravity. `falls_at` is how fast the middle of the body really falls, and `off_free_fall`
+how far it strays from the curve of something thrown. A hidden force that lifts, holds or steers a flip shows in one of the two.
 
 ## After a change that is meant
 
@@ -110,8 +142,8 @@ and doesn't hold them up.
 ## What it can't catch
 
 - **Movements without a scene.** It only sees what is on the list, with the keys the scene holds.
-- **Whether it looks good.** It can say that a motion is different, not that it is better. Where the
-  approved version is wrong, the guard protects the mistake.
+- **Whether it looks good.** It can say that a motion is different, and for a few tricks how it differs from
+  real people, not that it is better. Where the approved version is wrong, the guard protects the mistake.
 - **Small changes in a tumble.** In the scenes that vary most (`getup-side`, `trip-pallets-jog`,
   `wall-hit-sprint`) a change of less than about 5 to 15 cm can hide in what varies by itself.
 - **Rare faults.** What goes wrong in one of a hundred starts is usually not among the 41.

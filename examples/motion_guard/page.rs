@@ -7,6 +7,7 @@ use std::path::Path;
 use super::compare::{limit_words, words, Baseline, Outcome, Verdict};
 use super::list::Requirement;
 use super::measure;
+use super::person::{self, Take};
 use super::starts::Share;
 use super::video::verdict_color;
 
@@ -14,6 +15,10 @@ use super::video::verdict_color;
 pub struct Entry {
     pub req: Requirement,
     pub base: Option<Baseline>,
+    /// Real people doing the same.
+    pub takes: Vec<Take>,
+    /// The longest time the character is in the air.
+    pub flight: Option<person::Flight>,
     pub outcome: Outcome,
     pub video: bool,
     pub sheet: bool,
@@ -27,7 +32,7 @@ fn meaning(v: Verdict) -> &'static str {
         Verdict::Broken => "breaks a limit that the approved version keeps",
         Verdict::Changed => "moves differently from the approved version, within the limits",
         Verdict::New => "has nothing to compare with yet",
-        Verdict::KnownFault => "breaks a limit, as it did when it was recorded",
+        Verdict::KnownFault => "breaks a limit or moves unlike a real person, as it did when that was recorded",
         Verdict::Same => "moves as before",
     }
 }
@@ -58,6 +63,12 @@ fn approval(b: &Option<Baseline>) -> String {
     }
 }
 
+/// Whose recording it is.
+fn credit(t: &Take) -> String {
+    let how = if t.model.is_empty() { "motion capture".into() } else { format!("from video by {}, whose views of a frame disagree by {:.1} cm", t.model, t.error) };
+    format!("{} ({how}). {}", t.by, t.source)
+}
+
 pub fn markdown(entries: &[Entry], commit: &str) -> String {
     let mut s = format!("# Motion guard: {}\n\nVersion {commit}. ", summary(entries));
     s += "How to read and judge this: `docs/MOTION_GUARD.md`.\n\n";
@@ -73,6 +84,18 @@ pub fn markdown(entries: &[Entry], commit: &str) -> String {
         let _ = writeln!(s, "- Wanted: {}\n- Look for: {}\n- {}", e.req.wanted, e.req.look_for, approval(&e.base));
         for r in &e.outcome.reasons {
             let _ = writeln!(s, "- {r}");
+        }
+        if !e.outcome.people.is_empty() {
+            s += "\n| Beside a real person | Now | People on file | May be off by | Off by |\n|---|---|---|---|---|\n";
+            for l in &e.outcome.people {
+                let who = if l.key.starts_with("pose_") { String::new() } else { l.range() };
+                let mark = if l.worse() { " **(worse)**" } else if l.unlike() { " (known)" } else { "" };
+                let _ = writeln!(s, "| {} | {} | {who} | {} | {}{mark} |", person::find(l.key).map_or(l.key, |t| t.name), l.words(l.now), l.words(l.margin), l.words(l.gap));
+            }
+            s += "\n";
+            for t in &e.takes {
+                let _ = writeln!(s, "- On file: {}", credit(t));
+            }
         }
         if e.sheet {
             let _ = writeln!(s, "- Pictures: `sheets/{0}.png`, video: `videos/{0}.mp4`", e.req.id);
@@ -109,13 +132,32 @@ pub fn json(entries: &[Entry], commit: &str) -> String {
                     )
                 })
                 .collect();
+            let people: Vec<String> = e
+                .outcome
+                .people
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{{\"key\":{},\"now\":{},\"people\":[{},{}],\"gap\":{},\"margin\":{},\"noted\":{},\"unlike\":{},\"worse\":{}}}",
+                        q(l.key), num(l.now), num(l.people.0), num(l.people.1), num(l.gap), num(l.margin), l.noted.map_or("null".into(), num), l.unlike(), l.worse()
+                    )
+                })
+                .collect();
+            let people = people.join(",");
+            // When both take off and touch down, for whoever wants to lay the film beside it.
+            let person = e.takes.first().zip(e.flight).map_or("null".into(), |(t, f)| {
+                format!(
+                    "{{\"name\":{},\"clock\":{},\"take_off\":[{},{}],\"touchdown\":[{},{}]}}",
+                    q(&t.name), num(t.clock), num(f.off), num(t.flight.off), num(f.on), num(t.flight.on)
+                )
+            });
             let reasons: Vec<String> = e.outcome.reasons.iter().map(|r| q(r)).collect();
             let apart = e.outcome.distance.as_ref().map_or("null".into(), |d| {
                 let (worst, at) = d.worst();
                 format!("{{\"mean\":{},\"worst\":{},\"worst_at_s\":{},\"path\":{}}}", num(100.0 * d.mean()), num(100.0 * worst), num(at), num(100.0 * d.path))
             });
             format!(
-                "{{\"id\":{},\"title\":{},\"group\":{},\"result\":{},\"approved\":{},\"kept\":{},\"compared_with\":{},\"wanted\":{},\"look_for\":{},\"reasons\":[{}],\"joints_apart_cm\":{apart},\"sheet\":{},\"video\":{},\"numbers\":[\n    {}\n  ]}}",
+                "{{\"id\":{},\"title\":{},\"group\":{},\"people\":[{people}],\"person\":{person},\"result\":{},\"approved\":{},\"kept\":{},\"compared_with\":{},\"wanted\":{},\"look_for\":{},\"reasons\":[{}],\"joints_apart_cm\":{apart},\"sheet\":{},\"video\":{},\"numbers\":[\n    {}\n  ]}}",
                 q(&e.req.id),
                 q(&e.req.title),
                 q(&e.req.group),
@@ -184,6 +226,23 @@ pub fn html(entries: &[Entry], commit: &str) -> String {
             "<p><b>Wanted:</b> {}</p><p><b>Look for:</b> {}</p><p class=small>{} Asked: {}</p>",
             esc(&e.req.wanted), esc(&e.req.look_for), esc(&approval(&e.base)), esc(&e.req.asked)
         );
+        if !e.outcome.people.is_empty() {
+            s += "<details open><summary>Beside a real person</summary><table><tr><th>Number<th>Now<th>People on file<th>May be off by<th>Off by</tr>";
+            for l in &e.outcome.people {
+                let class = if l.worse() { "breaks" } else if l.unlike() { "changed" } else { "" };
+                let who = if l.key.starts_with("pose_") { String::new() } else { l.range() };
+                let _ = write!(
+                    s,
+                    "<tr class=\"{class}\"><td>{}<td>{}<td>{who}<td>{}<td>{}</tr>",
+                    esc(person::find(l.key).map_or(l.key, |t| t.name)), l.words(l.now), l.words(l.margin), l.words(l.gap)
+                );
+            }
+            s += "</table>";
+            for t in &e.takes {
+                let _ = write!(s, "<p class=small>{}</p>", esc(&credit(t)));
+            }
+            s += "</details>";
+        }
         s += "<details><summary>All numbers";
         if e.sheet {
             let _ = write!(s, "</summary><p><a href=\"sheets/{0}.png\">Contact sheet</a> &middot; <code>{0}</code></p>", esc(&e.req.id));

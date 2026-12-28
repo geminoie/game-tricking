@@ -7,6 +7,7 @@ use game_tricking::motion_edits::RunEdits;
 
 use super::list::Requirement;
 use super::measure::{self, measure, Values};
+use super::person::Likeness;
 use super::scenario::{Kind, Played, Scenario};
 use super::starts::{clearly_more, Share, Starts};
 use super::track::{Track, FPS, N};
@@ -73,7 +74,7 @@ pub enum Verdict {
     Same,
     /// Moves differently, within all limits.
     Changed,
-    /// Breaks a limit that the approved version keeps.
+    /// Breaks a limit that the approved version keeps, or that has no version to go by.
     Broken,
     /// Moves as recorded, and as recorded breaks a limit: known, not new.
     KnownFault,
@@ -114,6 +115,39 @@ pub struct Outcome {
     pub distance: Option<Distance>,
     /// In plain words, the most important first.
     pub reasons: Vec<String>,
+    /// The scene beside real people doing the same.
+    pub people: Vec<Likeness>,
+}
+
+impl Outcome {
+    /// Adds the comparison with real people. A gap that grew breaks the scene. One that was noted
+    /// is a known fault, unless a person approved the motion as it is.
+    pub fn beside_people(&mut self, people: Result<Vec<Likeness>, String>, approved: bool) {
+        let people = match people {
+            Ok(p) => p,
+            Err(e) => {
+                self.verdict = Verdict::Broken;
+                self.reasons.insert(0, e);
+                return;
+            }
+        };
+        let line = |l: &Likeness| format!("Unlike a real person. {}", l.line());
+        let worse: Vec<String> = people.iter().filter(|l| l.worse()).map(line).collect();
+        if !worse.is_empty() {
+            self.verdict = Verdict::Broken;
+            self.reasons.splice(0..0, worse);
+        }
+        let known: Vec<&Likeness> = people.iter().filter(|l| l.unlike() && !l.worse()).collect();
+        if !known.is_empty() && self.verdict == Verdict::New && !approved {
+            self.verdict = Verdict::KnownFault;
+        }
+        self.reasons.extend(known.into_iter().map(line));
+        let closer = people.iter().filter(|l| l.better());
+        self.reasons.extend(closer.map(|l| {
+            format!("Closer to a real person than noted. {} (`cargo motion-guard note-gaps` keeps it)", l.line())
+        }));
+        self.people = people;
+    }
 }
 
 /// Matching times in two versions of a scene: steady runs are lined up at every landing, as steps
@@ -434,7 +468,9 @@ pub fn judge(
     use super::list::Limit;
     let Some(base) = base else {
         reasons.append(&mut later);
-        return Outcome { verdict: Verdict::New, rows, distance: None, reasons };
+        // (A limit is a requirement whether or not a version is kept.)
+        let verdict = if broke { Verdict::Broken } else { Verdict::New };
+        return Outcome { verdict, rows, distance: None, reasons, people: Vec::new() };
     };
     let d = distance(scene, &played.track, &base.track);
     // Tenths of a second further apart than nudged starts ever are, and the average over those
@@ -479,5 +515,5 @@ pub fn judge(
     } else {
         Verdict::Same
     };
-    Outcome { verdict, rows, distance: Some(d), reasons }
+    Outcome { verdict, rows, distance: Some(d), reasons, people: Vec::new() }
 }

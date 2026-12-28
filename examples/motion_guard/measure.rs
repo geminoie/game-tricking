@@ -3,6 +3,7 @@
 use bevy::math::Vec3;
 use game_tricking::character::spine_thirds;
 
+use super::person;
 use super::scenario::{Kind, Name, Played, Scenario};
 use super::track::*;
 
@@ -68,6 +69,8 @@ pub const NUMBERS: &[Number] = &[
     n("twist", "Twist", "°", 0, 10.0),
     n("peak", "Highest hips", "m", 2, 0.03),
     n("second_rise", "Hips rise again in the air by", "cm", 1, 1.0),
+    n("falls_at", "Pulled down in the air at", "m/s per s", 1, 0.5),
+    n("off_free_fall", "Strays from free fall by", "cm", 1, 0.5),
     n("lowest_head", "Lowest head", "cm", 0, 3.0),
     n("camera_time", "Time until the camera is behind", "s", 2, 0.05),
     n("camera_off", "Camera off from behind at the end", "°", 1, 1.0),
@@ -521,6 +524,10 @@ fn airborne(played: &Played, joints: &[[Vec3; N]], put: &mut dyn FnMut(&'static 
         righted = top((start..=end).map(|i| tilt(&joints[i])));
     }
     put("righted_from", righted);
+    // (Without a flight there is nothing to measure.)
+    let (pull, off) = person::flight(&played.track).map_or((0.0, 0.0), |f| person::free_fall(&played.track, f));
+    put("falls_at", pull);
+    put("off_free_fall", off);
     put("end_tilt", tilt(&joints[last]));
 }
 

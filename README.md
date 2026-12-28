@@ -9,6 +9,7 @@
   - [Testing, Capture Modes & CI Verification](docs/TESTING_AND_VERIFICATION.md)
   - [Motion Guard: a video of every movement, next to the approved one](docs/MOTION_GUARD.md)
   - [Motion Editor](docs/MOTION_EDITOR.md)
+  - [Agent skill: a video of a real person as a reference for the motion guard](.agents/skills/video-to-motion-reference/SKILL.md)
 
 ![Warehouse Establishing Shot](docs/screenshots/01_warehouse_establishing.png)
 
