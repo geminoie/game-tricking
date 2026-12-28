@@ -724,7 +724,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
             };
             let telem = world.step(DT, input);
             detector.update(DT, DT, &telem, &input);
-            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+            if telem.just_rolled || world.safety_roll.is_active() {
                 rolled = true;
             }
         }
@@ -761,7 +761,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 ..Default::default()
             };
             let telem = world.step(DT, input);
-            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+            if telem.just_rolled || world.safety_roll.is_active() {
                 rolled = true;
             }
             if telem.fall_phase == FallPhase::Limp {
@@ -808,7 +808,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 ..Default::default()
             };
             let telem = world.step(DT, input);
-            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+            if telem.just_rolled || world.safety_roll.is_active() {
                 rolled = true;
             }
             if telem.fall_phase.is_down() || telem.fall_phase == FallPhase::Bracing {
@@ -840,7 +840,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 ..Default::default()
             };
             let telem = world.step(DT, input);
-            if telem.just_rolled || world.parkour_roll_timer > 0.0 {
+            if telem.just_rolled || world.safety_roll.is_active() {
                 rolled = true;
             }
         }
@@ -884,7 +884,7 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
             } else if t < 0.48 {
                 LimbInput { move_dir: [0.0, 1.0], push_off: true, ..Default::default() }
             } else if (!rolled && !pre.feet_grounded && pre.pelvis_vel[1] < -0.5)
-                || (rolled && world.parkour_roll_timer > 0.0)
+                || (rolled && world.safety_roll.is_active())
             {
                 LimbInput {
                     move_dir: [0.0, 1.0],
@@ -901,8 +901,8 @@ fn safety_roll_requires_bend_and_tuck_is_physics_aware_and_plants_hands() {
                 rolled = true;
                 roll_start_z = Some(telem.pelvis_pos[2]);
             }
-            if world.parkour_roll_timer > 0.0 {
-                let u = 1.0 - world.parkour_roll_timer / game_tricking::physics::PARKOUR_ROLL_DURATION;
+            if world.safety_roll.is_active() {
+                let u = world.safety_roll.progress();
                 roll_end_z = telem.pelvis_pos[2];
                 let ja = world.measure_joint_angles();
                 peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
@@ -1240,7 +1240,7 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
             if now.just_rolled {
                 rolled = true;
             }
-            if w.parkour_roll_timer > 0.0 {
+            if w.safety_roll.is_active() {
                 let ja = w.measure_joint_angles();
                 peak_knee_deg = peak_knee_deg.max((-ja.l_knee_x).max(-ja.r_knee_x).to_degrees());
                 let pose = w.rendered_bones();
@@ -1253,7 +1253,7 @@ fn safety_roll_triggers_reliably_across_walk_jog_sprint_drops_and_late_timing() 
                 let d = el_w.min(el_x) - sh_w.max(sh_x);
                 if d < min_el_minus_sh {
                     min_el_minus_sh = d;
-                    let u = 1.0 - w.parkour_roll_timer / game_tricking::physics::PARKOUR_ROLL_DURATION;
+                    let u = w.safety_roll.progress();
                     worst_info = format!(
                         "u={u:.2} sh_w={sh_w:.3} el_w={el_w:.3} el_x={el_x:.3} l_sh=({:.2},{:.2},{:.2}) r_sh=({:.2},{:.2},{:.2})",
                         ja.l_shoulder[0], ja.l_shoulder[1], ja.l_shoulder[2],
@@ -1358,9 +1358,9 @@ fn cart_full_completes_reliably_across_41_perturbed_starts() {
             let inp = DemoSequence::CartFull.sample_input(t);
             let now = w.step(DT, inp);
             d.update(DT, DT, &now, &inp);
-            inverted |= w.cartwheel_inverted;
-            snap_started |= w.cartwheel_snapdown_timer > 0.0;
-            punched |= w.cartwheel_full_flight;
+            inverted |= w.cartwheel.inverted;
+            snap_started |= w.cartwheel.snapdown_timer > 0.0;
+            punched |= w.cartwheel.full_flight;
             peak_y = peak_y.max(now.pelvis_pos[1]);
         }
         let named: Vec<_> = d.completed_history.iter().map(|c| c.trick.clone()).collect();
@@ -1425,7 +1425,7 @@ fn cartwheel_elbows_bend_forward_only_after_planting_and_body_tilts_forward() {
             let chest_fwd = pose.rot[2] * Vec3::NEG_Z;
             let chest_fwd_h = Vec3::new(chest_fwd.x, 0.0, chest_fwd.z).normalize_or(Vec3::X);
 
-            if w.cartwheel_active && telem.torso_up_dot < 0.15 {
+            if w.cartwheel.active && telem.torso_up_dot < 0.15 {
                 for (k, (r, m, e)) in [(6usize, 7usize, 8usize), (10, 11, 12)].into_iter().enumerate() {
                     let u = (j[m] - j[r]).normalize_or(Vec3::NEG_Y);
                     let l = (j[e] - j[m]).normalize_or(Vec3::NEG_Y);
@@ -1558,7 +1558,7 @@ fn cartwheel_push_off_plants_both_feet_on_ground_before_jumping() {
             let telem = w.step(DT, input_fn(t));
             let lf = telem.left_foot_pos[1] - telem.ground_y;
             let rf = telem.right_foot_pos[1] - telem.ground_y;
-            if w.cartwheel_punch_timer > 0.0 && !saw_punch {
+            if w.cartwheel.phase() == game_tricking::cartwheel::CartwheelPhase::Punch && !saw_punch {
                 saw_punch = true;
                 punch_start_max_foot_y = lf.max(rf);
             }
@@ -1723,10 +1723,10 @@ fn cartwheel_fingers_face_opposite_bend_head_clears_ground_and_bend_delays_turn(
             let telem = w.step(DT, input_fn(t));
             let pose = w.rendered_bones();
             let j = pose.joints();
-            let travel = Vec3::from_array(w.cartwheel_travel_dir).normalize_or(Vec3::NEG_Z);
-            let side_dir = Vec3::new(-w.cartwheel_chest_yaw.sin(), 0.0, -w.cartwheel_chest_yaw.cos());
-            if w.cartwheel_active && w.cartwheel_from_bend {
-                if !w.cartwheel_bend_turn_ready {
+            let travel = Vec3::from_array(w.cartwheel.travel_dir()).normalize_or(Vec3::NEG_Z);
+            let side_dir = Vec3::new(-w.cartwheel.chest_yaw().sin(), 0.0, -w.cartwheel.chest_yaw().cos());
+            if w.cartwheel.active && w.cartwheel.from_bend {
+                if !w.cartwheel.bend_turn_ready {
                     saw_pre_turn_frames += 1;
                     // Right-shoulder axis (+X) stays perpendicular to travel (-Z) throughout forward bend
                     let right_axis = pose.rot[2] * Vec3::X;
@@ -1741,7 +1741,7 @@ fn cartwheel_fingers_face_opposite_bend_head_clears_ground_and_bend_delays_turn(
                     }
                 }
             }
-            if w.cartwheel_bend_turn_ready {
+            if w.cartwheel.bend_turn_ready {
                 let chest_back = pose.rot[2] * Vec3::Z;
                 let chest_back_h = Vec3::new(chest_back.x, 0.0, chest_back.z).normalize_or_zero();
                 for hb in [8usize, 12usize] {
@@ -1815,7 +1815,7 @@ fn front_cartwheel_entry_mid_and_exit_biomechanics() {
         let j = pose.joints();
 
         // Phase 1: Entry pre-turn while bending forward into hands (before 2nd hand plants)
-        if w.cartwheel_active && w.cartwheel_from_bend && !w.cartwheel_bend_turn_ready && telem.torso_up_dot < 0.50 {
+        if w.cartwheel.active && w.cartwheel.from_bend && !w.cartwheel.bend_turn_ready && telem.torso_up_dot < 0.50 {
             let r_w_loc = pose.rot[2].inverse() * (j[12] - j[2]);
             let r_e_loc = pose.rot[2].inverse() * (j[11] - j[2]);
             min_entry_rw_x = min_entry_rw_x.min(r_w_loc.x);
@@ -1824,7 +1824,7 @@ fn front_cartwheel_entry_mid_and_exit_biomechanics() {
         }
 
         // Phase 2: Mid-cartwheel apex (inverted over hands)
-        if w.cartwheel_snapdown_timer > 0.30 && telem.torso_up_dot < -0.90 {
+        if w.cartwheel.snapdown_timer > 0.30 && telem.torso_up_dot < -0.90 {
             let pel_fwd = pose.rot[0] * Vec3::NEG_Z;
             let tor_fwd = pose.rot[2] * Vec3::NEG_Z;
             let head_fwd = pose.rot[4] * Vec3::NEG_Z;
@@ -1836,7 +1836,7 @@ fn front_cartwheel_entry_mid_and_exit_biomechanics() {
         }
 
         // Phase 3: End of cartwheel snap-down (descending from inverted to ~horizontal)
-        if w.cartwheel_snapdown_timer > 0.0 && telem.torso_up_dot > -0.60 && telem.torso_up_dot < 0.30 {
+        if w.cartwheel.snapdown_timer > 0.0 && telem.torso_up_dot > -0.60 && telem.torso_up_dot < 0.30 {
             let head_fwd = pose.rot[4] * Vec3::NEG_Z;
             exit_min_head_y_dot = exit_min_head_y_dot.min(head_fwd.y);
             let r_arm_dir = (j[12] - j[10]).normalize_or_zero();

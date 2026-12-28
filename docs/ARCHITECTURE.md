@@ -11,9 +11,12 @@ game-tricking/
 ├── .cargo/
 │   └── config.toml            # WASM getrandom_backend flag + cargo motion-editor / motion-guard aliases
 ├── src/
-│   ├── lib.rs                 # Library crate exports (shared by binary, examples, and 20 test suites)
+│   ├── lib.rs                 # Library crate exports (shared by binary, examples, and 21 test suites)
 │   ├── main.rs                # Bevy App wiring, input mapping, head-orbit camera, capture modes
-│   ├── physics.rs             # Rapier 3D 11-body/10-joint ragdoll, motors, conservation laws, contacts
+│   ├── physics.rs             # Rapier 3D 11-body/10-joint ragdoll, motors, conservation laws, ActionMode, VisualState
+│   ├── cartwheel.rs           # Cartwheel & Cart-Full controller: lunge, hand-plant anchors, snap-down, rebound punch
+│   ├── safety_roll.rs         # Physics-gated Parkour Forward Safety Roll controller & momentum flow
+│   ├── wall_kick.rs           # Airborne wall-kick foot readiness, wall foot-plant contact, and push-off
 │   ├── subconscious.rs        # Procedural animation, dominance blending, anatomical ROM limits
 │   ├── posture.rs             # Subconscious posture authority blending rendered bones & stiffening motors
 │   ├── push_off.rs            # Ground-reaction jump & trick takeoff phases (Gather -> Extend -> Flight)
@@ -40,6 +43,7 @@ game-tricking/
 │   ├── walls.rs               # Standing at a wall with the hands on it, or turning along it
 │   ├── obstacle_cases.rs      # Named, repeatable runs into every obstacle, for tests, report and film
 │   ├── inversion_camera.rs    # INV CAM: when the camera turns upside down with the body, and which way round
+│   ├── keyboard_controls.rs   # Keyboard bindings & input state mapping into LimbInput
 │   ├── touch_controls.rs      # Virtual thumbstick, multi-touch limb pads, quick bar, camera-relative math
 │   └── demo_scripts.rs        # Deterministic raw-LimbInput sequences (RunOnly, Corkscrew, CartFull, PushCases)
 ├── assets/
@@ -65,7 +69,7 @@ game-tricking/
 │   ├── bake_mocap_get_up.py   # Bakes CMU BVH get-up clips into assets/mocap/get_up.csv
 │   ├── bake_gait_profile.py   # Bakes 100STYLE jog into assets/gait/jog.csv
 │   └── author_gait_profile.py # Generates hand-authored assets/gait/sprint.csv
-├── tests/                     # 20 integration test suites (135 tests total; 130 active, 5 ignored)
+├── tests/                     # 21 integration test suites
 ├── docs/                      # Architecture, physics/motion, testing, motion editor/guard docs & screenshots
 ├── index.html                 # Web/Mobile host page, responsive canvas & procedural Web Audio engine
 ├── Trunk.toml                 # Trunk WASM dev/release build config (LAN 0.0.0.0:8080)

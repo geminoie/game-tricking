@@ -778,7 +778,7 @@ impl ParkourWorld {
         let foot = if feet[0].y < feet[1].y { feet[0] } else { feet[1] };
         let next = com + vector![vel.x, 0.0, vel.z] * NEXT_STEP;
         let drop = foot.y - self.sample_surface_y(next.x, foot.y + 0.35, next.z, 8.0);
-        let out_of_a_roll = self.parkour_roll_cooldown > 0.0 && self.parkour_roll_timer <= 0.0;
+        let out_of_a_roll = self.safety_roll.just_exited();
         let most = if out_of_a_roll {
             ROLL_OUT_PUSH
         } else if drop > EDGE_DROP && !self.fall.vaulted {

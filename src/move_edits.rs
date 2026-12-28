@@ -408,8 +408,7 @@ impl ParkourWorld {
     pub(crate) fn update_move_clock(&mut self, dt: f32, input: &LimbInput, telem: &PhysicsTelemetry) {
         let phase = self.push.phase;
         let steering = input.move_dir[0].hypot(input.move_dir[1]);
-        let bending_down =
-            input.arm_raise < -0.25 && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35);
+        let bending_down = input.wants_hand_plant();
         let grounded = telem.feet_grounded;
         let mut c = self.move_clock;
         let entered = |p: PushPhase| phase == p && c.pushing != p;
@@ -436,7 +435,9 @@ impl ParkourWorld {
         let at_wall = self.walls.does == AtWall::Stops && self.walls.catching > 0.0;
         let meets = self.collisions.brace > 0.02 && !at_wall;
         let stepping = self.stands_on_a_step();
-        let turning = grounded && self.run_blend > 0.3 && (self.turn_rate.abs() > 0.25 || self.visible_bank.abs() > 0.04);
+        let turning = grounded
+            && self.run_blend > 0.3
+            && (self.turn_rate.abs() > 0.25 || self.visual.visible_bank.abs() > 0.04);
         let in_turn = (c.is(Move::TurnJog) || c.is(Move::TurnSprint)) && !c.over;
         if at_wall && phase == PushPhase::Idle {
             if !c.is(Move::AtWall) {
@@ -463,7 +464,11 @@ impl ParkourWorld {
             c.begin(Move::Stop);
         } else if turning && !in_turn && (idle || c.is(Move::SetOff) && c.now.is_some_and(|m| m.time > 0.4)) {
             let what = if self.gait_speed > 3.5 { Move::TurnSprint } else { Move::TurnJog };
-            let right = (if self.turn_rate.abs() > 0.05 { self.turn_rate } else { self.visible_bank }) < 0.0;
+            let right = (if self.turn_rate.abs() > 0.05 {
+                self.turn_rate
+            } else {
+                self.visual.visible_bank
+            }) < 0.0;
             c.begin(what);
             if let Some(m) = &mut c.now {
                 // (It eases in, and mirrors right turns against left turns.)
@@ -493,12 +498,14 @@ impl ParkourWorld {
                 Move::SetOff => m.time > 0.9 || steering < 0.08 || (!grounded && m.time > 0.3),
                 Move::Stop => steering > 0.08 || (telem.speed_horiz < 0.15 && m.time > 0.6),
                 Move::TurnJog | Move::TurnSprint => {
-                    !grounded || self.run_blend <= 0.2 || (self.turn_rate.abs() < 0.12 && self.visible_bank.abs() < 0.02)
+                    !grounded
+                        || self.run_blend <= 0.2
+                        || (self.turn_rate.abs() < 0.12 && self.visual.visible_bank.abs() < 0.02)
                 }
                 Move::StepOver => !stepping,
                 Move::PushMidair => phase != PushPhase::AirAttempt,
                 Move::SpeedVault => self.speed_vault_timer <= 0.0,
-                Move::SafetyRoll => self.parkour_roll_timer <= 0.0,
+                Move::SafetyRoll => !self.safety_roll.is_active(),
                 Move::WallKick => m.time > 0.15 && (grounded || telem.hands_grounded),
                 Move::Land => m.time > LANDED || (!grounded && m.time > 0.2),
                 Move::Drop => grounded || telem.hands_grounded,
@@ -1119,7 +1126,7 @@ mod tests {
                 w.move_clock.now.map(|m| m.what),
                 b.pelvis.y,
                 b.joints(),
-                w.foot_lock.solves.map(|s| s.is_some_and(|x| x.planted)),
+                w.visual.foot_lock.solves.map(|s| s.is_some_and(|x| x.planted)),
             )
         };
         let (_, base) = play("", 3.0, sprint_and_stop, look);

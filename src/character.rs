@@ -607,7 +607,7 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     // Visual foot planting (issue #1): bend the rendered legs so planted feet stay put on the
     // floor while running, from the plan the simulation step computed. Rotate each leg bone by
     // the swing between its physics direction and its solved direction.
-    let leg_solves = world.foot_lock.solves;
+    let leg_solves = world.visual.foot_lock.solves;
     let arc = |from: [f32; 3], to: [f32; 3]| {
         let (a, b) = (Vec3::from_array(from), Vec3::from_array(to));
         match (a.try_normalize(), b.try_normalize()) {
@@ -618,7 +618,7 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let sub3 = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     for (k, solve) in leg_solves.iter().enumerate() {
         let Some(sv) = solve else { continue };
-        if sv.weight <= 0.0 && world.foot_lock.pelvis_drop <= 0.0 {
+        if sv.weight <= 0.0 && world.visual.foot_lock.pelvis_drop <= 0.0 {
             continue;
         }
         // Bone directions as rendered so far: the simulated directions carried through the
@@ -661,7 +661,11 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     };
     // Leaning into a turn, the hips lean with the rest of the body (the inner hip drops), as
     // the foot planner assumed when it placed the legs.
-    let hips_share = crate::gait_profile::turn_lean_shares(world.foot_lock.speed, world.foot_lock.leg_len).0;
+    let hips_share = crate::gait_profile::turn_lean_shares(
+        world.visual.foot_lock.speed,
+        world.visual.foot_lock.leg_len,
+    )
+    .0;
     let q_pelvis = (bank_rotation(world, run_w * hips_share) * q_pelvis).normalize();
 
     let rb = world.run_blend.clamp(0.0, 1.0);
@@ -678,8 +682,8 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let torso_rel = (q_pelvis.inverse() * q_torso).normalize();
     let q_spine_phys = (q_pelvis * Quat::IDENTITY.slerp(torso_rel, 0.45)).normalize();
     let (roll_tuck_w, roll_straight_w) =
-        if world.parkour_roll_timer > 0.0 && telem.fall_phase == FallPhase::None {
-            let u = world.parkour_roll_progress();
+        if world.safety_roll.is_active() && telem.fall_phase == FallPhase::None {
+            let u = world.safety_roll.progress();
             let entry = crate::get_up::smootherstep(u / 0.12);
             let tuck_exit = 1.0 - crate::get_up::smootherstep((u - 0.68) / 0.24);
             let yaw_exit = 1.0 - crate::get_up::smootherstep((u - 0.88) / 0.12);
@@ -700,7 +704,7 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     // (world -Y) within anatomical limits so the athlete spots the floor between the hands at
     // mid-cartwheel and keeps watching the ground as the torso bends into snap-down; during a
     // safety roll, tuck chin deeply onto the chest.
-    let cart_look_w = if (world.cartwheel_active || world.cartwheel_snapdown_timer > 0.0)
+    let cart_look_w = if (world.cartwheel.active || world.cartwheel.snapdown_timer > 0.0)
         && telem.fall_phase == FallPhase::None
     {
         crate::get_up::smootherstep((0.75 - telem.torso_up_dot) / 0.50)
@@ -752,14 +756,14 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
 
     // Keep unplanted cartwheel arms reaching straight toward the floor before touchdown
     // (dampening high-speed inertial whip lag without restricting natural bend once planted).
-    if world.cartwheel_active && telem.fall_phase == FallPhase::None && !telem.wall_contact {
+    if world.cartwheel.active && telem.fall_phase == FallPhase::None && !telem.wall_contact {
         let inv_reach = crate::get_up::smootherstep((0.55 - telem.torso_up_dot) / 0.55);
         for (side, pos, uarm, farm) in [
             (0usize, telem.left_hand_pos, q_luarm, &mut q_lfarm),
             (1usize, telem.right_hand_pos, q_ruarm, &mut q_rfarm),
         ] {
-            let planted = world.ground_hands[side].is_some_and(|h| h.planted);
-            if !world.ground_hand_released[side] && !planted {
+            let planted = world.visual.ground_hands[side].is_some_and(|h| h.planted);
+            if !world.visual.ground_hand_released[side] && !planted {
                 let gy = world.sample_surface_y(pos[0], pos[1] + 0.35, pos[2], 2.0);
                 let hy = pos[1] - gy;
                 let air_w = crate::get_up::smootherstep((hy - 0.14) / 0.14);
@@ -804,16 +808,20 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
     let planting_ground = telem.fall_phase == FallPhase::None
         && !telem.wall_contact
         && (hand_plant_pose
-            || world.cartwheel_active
-            || world.ground_hands.iter().any(Option::is_some)
-            || world.cartwheel_snapdown_timer > 0.0
+            || world.cartwheel.active
+            || world.visual.ground_hands.iter().any(Option::is_some)
+            || world.cartwheel.snapdown_timer > 0.0
             || telem.in_speed_vault);
     if planting_ground {
-        let fallback = Vec3::from_array(world.cartwheel_travel_dir);
+        let fallback = Vec3::from_array(world.cartwheel.travel_dir);
         let cw_fingers = (!telem.in_speed_vault).then(|| {
-            Vec3::new(world.cartwheel_chest_yaw.sin(), 0.0, world.cartwheel_chest_yaw.cos())
+            Vec3::new(
+                world.cartwheel.chest_yaw.sin(),
+                0.0,
+                world.cartwheel.chest_yaw.cos(),
+            )
         });
-        let snap_fade = if world.cartwheel_snapdown_timer > 0.0 {
+        let snap_fade = if world.cartwheel.snapdown_timer > 0.0 {
             crate::get_up::smootherstep((0.30 - telem.torso_up_dot) / 0.55)
         } else {
             1.0
@@ -824,13 +832,13 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
         ] {
             let gy = world.sample_surface_y(pos[0], pos[1] + 0.35, pos[2], 2.0);
             let hy = pos[1] - gy;
-            let release_fade = if let Some(h) = world.ground_hands[side] {
+            let release_fade = if let Some(h) = world.visual.ground_hands[side] {
                 if h.lifting {
                     crate::get_up::smootherstep(h.weight)
                 } else {
                     1.0
                 }
-            } else if world.ground_hand_released[side] {
+            } else if world.visual.ground_hand_released[side] {
                 0.0
             } else {
                 1.0
@@ -971,7 +979,7 @@ fn simulated_bone_rotations(world: &ParkourWorld) -> [Quat; RigBone::COUNT] {
 /// direction, scaled by `share`.
 fn bank_rotation(world: &ParkourWorld, share: f32) -> Quat {
     let f = Vec3::new(-world.facing_yaw.sin(), 0.0, -world.facing_yaw.cos());
-    Quat::from_axis_angle(f, -world.visible_bank * share)
+    Quat::from_axis_angle(f, -world.visual.visible_bank * share)
 }
 
 /// Lean (deg) of the lowest, middle and top thirds of the line from the point between the hip
@@ -996,7 +1004,7 @@ pub fn spine_thirds(j: &[Vec3; RigBone::COUNT], lean: impl Fn(Vec3) -> f32) -> [
 
 fn apply_gait_profile(world: &ParkourWorld, bones: [Quat; RigBone::COUNT]) -> [Quat; RigBone::COUNT] {
     use crate::gait_profile::{pose, Channel};
-    let fl = &world.foot_lock;
+    let fl = &world.visual.foot_lock;
     let w = fl.solves.iter().flatten().map(|s| s.weight).fold(1.0f32, f32::min);
     let w = if fl.solves.iter().all(|s| s.is_some()) { w } else { 0.0 };
     if w <= 0.0 {
@@ -1033,14 +1041,14 @@ fn apply_gait_profile(world: &ParkourWorld, bones: [Quat; RigBone::COUNT]) -> [Q
     // the turn, which already shows some of its forward lean as a lean into the turn; the lean
     // about the body's own facing is what is left.
     let back_fwd = (pl.get(Channel::SpineLow) + pl.get(Channel::SpineMid) + pl.get(Channel::SpineUp)) / 3.0;
-    let along_path = (world.visible_bank * back_share).tan();
-    let lead = world.travel_lead;
+    let along_path = (world.visual.visible_bank * back_share).tan();
+    let lead = world.visual.travel_lead;
     let bank = ((along_path - back_fwd.to_radians().tan() * lead.sin()) / lead.cos()).atan().to_degrees();
     // The lowest third of the back is the pelvis, which leans as the hips do; the two thirds
     // above lean further, so the back as a whole leans its share.
-    let low_bank = world.visible_bank.to_degrees() * hips_share;
+    let low_bank = world.visual.visible_bank.to_degrees() * hips_share;
     let high_bank = 0.5 * (3.0 * bank - low_bank);
-    let bank_w = (world.visible_bank.to_degrees().abs() / 3.0).clamp(0.0, 1.0);
+    let bank_w = (world.visual.visible_bank.to_degrees().abs() / 3.0).clamp(0.0, 1.0);
     let bank_q = Quat::from_axis_angle(f, -bank.to_radians());
     // Side-view angle `a` (deg from vertical, + = forward), keeping the line's sideways part
     // (or, in a turn, leaning it `-side` degrees into the turn).

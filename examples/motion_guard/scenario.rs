@@ -592,7 +592,7 @@ pub const SCENARIOS: &[Scenario] = &[
         warm: 0.0,
         seconds: 2.8,
         keys: |m| {
-            if m.before.just_rolled || m.world.parkour_roll_timer > 0.0 {
+            if m.before.just_rolled || m.world.safety_roll.is_active() {
                 *m.memory = 1.0;
             }
             let rolled = *m.memory > 0.0;
@@ -600,7 +600,7 @@ pub const SCENARIOS: &[Scenario] = &[
             match m.t {
                 t if t < 0.35 => go(0.0, 1.0),
                 t if t < 0.48 => LimbInput { push_off: true, ..go(0.0, 1.0) },
-                _ if down || m.world.parkour_roll_timer > 0.0 => {
+                _ if down || m.world.safety_roll.is_active() => {
                     LimbInput { torso_pitch: 0.9, arm_tuck: true, ..go(0.0, 1.0) }
                 }
                 _ => go(0.0, 1.0),
@@ -817,7 +817,7 @@ impl Scenario {
             detector.update(DT, DT, &now, &keys);
             let eye = view.as_mut().map(|v| v.follow(&world, &now, &keys, detector.is_mid_trick(), DT));
             if i >= 0 {
-                let feet = world.foot_lock.solves;
+                let feet = world.visual.foot_lock.solves;
                 let running = feet.iter().all(|s| s.is_some());
                 out.track.frames.push(Frame {
                     pose: world.rendered_bones(),

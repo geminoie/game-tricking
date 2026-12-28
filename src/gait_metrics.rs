@@ -328,11 +328,11 @@ pub fn record_steady_run_in(
             ja.r_shoulder[0],
         ]);
         rec.gait_phase.push(telem.gait_phase);
-        rec.visible_feet.push(match world.foot_lock.solves {
+        rec.visible_feet.push(match world.visual.foot_lock.solves {
             [Some(l), Some(r)] => [l.contact, r.contact],
             _ => [telem.left_foot_pos, telem.right_foot_pos],
         });
-        rec.visible_planted.push(match world.foot_lock.solves {
+        rec.visible_planted.push(match world.visual.foot_lock.solves {
             [Some(l), Some(r)] => [l.planted, r.planted],
             _ => [false, false],
         });

@@ -352,7 +352,7 @@ impl ParkourWorld {
         let speed = v.norm();
         let mut wanted = 0.0;
         let seen_before = SEEN_BEFORE * self.hands_early();
-        let on_feet = telem.feet_grounded || self.foot_lock_grace > 0.0;
+        let on_feet = telem.feet_grounded || self.visual.foot_lock_grace > 0.0;
         if on_feet && speed > 1.0 && !input.push_off && self.speed_vault_timer <= 0.0 {
             let dir = v / speed;
             let fwd = vector![-self.facing_yaw.sin(), 0.0, -self.facing_yaw.cos()];
@@ -425,7 +425,7 @@ impl ParkourWorld {
             }
             self.collisions.physical = 0.0;
         }
-        let shown = self.foot_lock.solves.iter().flatten().any(|s| s.weight > 0.05);
+        let shown = self.visual.foot_lock.solves.iter().flatten().any(|s| s.weight > 0.05);
         let (com, vel) = self.compute_com_state();
         let v = flat(vel);
         if self.collisions.physical > 0.0
@@ -486,8 +486,8 @@ impl ParkourWorld {
                 (*rb.position(), *rb.linvel(), *rb.angvel())
             }),
             posture_authority: self.posture_authority,
-            foot_lock: self.foot_lock,
-            foot_lock_grace: self.foot_lock_grace,
+            foot_lock: self.visual.foot_lock,
+            foot_lock_grace: self.visual.foot_lock_grace,
             steady_run_time: self.steady_run_time,
             prev_pose: self.prev_pose,
         });
@@ -515,8 +515,8 @@ impl ParkourWorld {
         self.collisions.since_hit = 0.0;
         self.collisions.last_pose = None;
         self.posture_authority = Default::default();
-        self.foot_lock.reset();
-        self.foot_lock_grace = 0.0;
+        self.visual.foot_lock.reset();
+        self.visual.foot_lock_grace = 0.0;
         self.steady_run_time = 0.0;
         self.prev_pose = None;
     }
@@ -565,8 +565,8 @@ impl ParkourWorld {
         self.set_toes(false);
         self.collisions.let_go = 0.0;
         self.posture_authority = run.posture_authority;
-        self.foot_lock = run.foot_lock;
-        self.foot_lock_grace = run.foot_lock_grace;
+        self.visual.foot_lock = run.foot_lock;
+        self.visual.foot_lock_grace = run.foot_lock_grace;
         self.steady_run_time = run.steady_run_time;
         self.prev_pose = run.prev_pose;
     }
@@ -583,9 +583,8 @@ impl ParkourWorld {
 
     pub(crate) fn in_deliberate_move(&self) -> bool {
         self.vault.is_active()
-            || self.parkour_roll_timer > 0.0
-            || self.wall_kick_plant_timer > 0.0
-            || self.wall_kick_extend_timer > 0.0
+            || self.safety_roll.is_active()
+            || self.wall_kick.in_sequence()
             || self.takeoff_drive.remaining > 0.0
             || self.push.phase != PushPhase::Idle
             || self.push.launched

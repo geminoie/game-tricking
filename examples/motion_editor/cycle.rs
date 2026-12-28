@@ -102,7 +102,7 @@ impl Cycle {
             if i < WARM_UP {
                 continue;
             }
-            let m = w.foot_lock.run_moment().ok_or("the character stopped running")?;
+            let m = w.visual.foot_lock.run_moment().ok_or("the character stopped running")?;
             let j = w.rendered_bones().joints();
             let at = |b: RigBone| j[b as usize].to_array();
             use RigBone as B;

@@ -557,7 +557,7 @@ impl ParkourWorld {
                 self.fall.vault_time =
                     if self.speed_vault_timer > 0.0 {
                         dt
-                    } else if self.parkour_roll_timer > 0.0 {
+                    } else if self.safety_roll.is_active() {
                         ROLL_CARRIES
                     } else {
                         self.fall.vault_time - dt
@@ -565,7 +565,7 @@ impl ParkourWorld {
                 self.fall.vaulted = self.fall.vault_time > 0.0
                     || (self.fall.vaulted && (self.fall.air_time + landed_after > 0.0 || self.fall.landing_watch > 0.0));
                 self.fall.crossed = self.speed_vault_timer > 0.0
-                    || (self.fall.crossed && self.fall.vaulted && self.parkour_roll_timer <= 0.0);
+                    || (self.fall.crossed && self.fall.vaulted && !self.safety_roll.is_active());
                 if pushing_off
                     || self.fall.vault_time > 0.0
                     || self.in_controlled_ground_move(&input, telem)
@@ -730,23 +730,19 @@ impl ParkourWorld {
 
     /// Moves that put hands or back on the floor on purpose, so they never count as a fall.
     fn in_controlled_ground_move(&self, input: &LimbInput, telem: &PhysicsTelemetry) -> bool {
-        let planting_hands = input.arm_raise < -0.25
-            && (input.torso_pitch > 0.35 || input.torso_roll.abs() > 0.35)
-            && self.fall.air_time < 0.25;
+        let planting_hands = input.wants_hand_plant() && self.fall.air_time < 0.25;
         // Hands that just pushed the body off the floor have thrown it into its trick.
-        let off_the_hands = self.recent_hand_plant_timer > 0.0 && self.compute_com_state().1.y > -1.5;
+        let off_the_hands =
+            self.cartwheel.recent_hand_plant_timer > 0.0 && self.compute_com_state().1.y > -1.5;
         planting_hands
             || off_the_hands
-            || (self.cartwheel_active && !self.trunk_on_floor())
-            || self.cartwheel_snapdown_timer > 0.0
-            || self.cartwheel_punch_timer > 0.0
-            || (self.cartwheel_rebound_timer > 0.0 && self.cartwheel_rebound_queued)
-            || self.wall_kick_plant_timer > 0.0
-            || self.wall_kick_extend_timer > 0.0
-            || self.parkour_roll_timer > 0.0
+            || (self.cartwheel.active && !self.trunk_on_floor())
+            || self.cartwheel.in_takeoff_or_rebound(self.takeoff_drive.remaining > 0.0)
+            || self.wall_kick.in_sequence()
+            || self.safety_roll.is_active()
             || self.speed_vault_timer > 0.0
             || self.takeoff_drive.remaining > 0.0
-            || (self.recent_hand_plant_timer > 0.0
+            || (self.cartwheel.recent_hand_plant_timer > 0.0
                 && telem.torso_up_dot < 0.0
                 && telem.angular_speed > 3.0
                 && self.fall.air_time <= 0.0
@@ -823,9 +819,9 @@ impl ParkourWorld {
     /// How far the visible feet of a trick are held to the floor `[0, 1]`: as far as they don't run,
     /// and just after a vault.
     pub(crate) fn sole_hold(&self) -> f32 {
-        let run = self.foot_lock.run_moment().map_or(0.0, |m| m.weight);
+        let run = self.visual.foot_lock.run_moment().map_or(0.0, |m| m.weight);
         let landed = if self.fall.crossed { (self.fall.landing_watch / 0.15).min(1.0) } else { 0.0 };
-        ((self.sole_hold / 0.3).min(1.0) * (1.0 - run)).max(landed)
+        ((self.visual.sole_hold / 0.3).min(1.0) * (1.0 - run)).max(landed)
     }
 
     /// How flat a foot this far above the floor is held to it (0 to 1): coming down, for a moment
@@ -836,7 +832,7 @@ impl ParkourWorld {
             return 0.0;
         }
         let trick = self.sole_hold();
-        if self.foot_lock.run_moment().is_some() {
+        if self.visual.foot_lock.run_moment().is_some() {
             return trick * smoothstep((0.35 - height) / 0.25);
         }
         let (_, vel) = self.compute_com_state();
@@ -892,7 +888,7 @@ impl ParkourWorld {
             // Drop whatever conscious move was running.
             self.takeoff_drive = TakeoffDrive::default();
             self.push = Default::default();
-            self.parkour_roll_timer = 0.0;
+            self.safety_roll.cancel();
             self.speed_vault_timer = 0.0;
             self.vault = Default::default();
             self.landing_crouch = 0.0;
