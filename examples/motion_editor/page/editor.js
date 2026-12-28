@@ -95,6 +95,18 @@ function evalSegment(mode, p0, p1, p2, p3, x) {
   return (2 * u3 - 3 * u2 + 1) * p1.y + (u3 - 2 * u2 + u) * (m1 * dt) + (-2 * u3 + 3 * u2) * p2.y + (u3 - u2) * (m2 * dt);
 }
 
+function evalSegments(pts, x) {
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    const a = pts[i], b = pts[i + 1];
+    if (x >= a.x && x <= b.x) {
+      const dt = Math.max(1e-6, b.x - a.x);
+      const u = Math.max(0, Math.min(1, (x - a.x) / dt));
+      return a.y + (b.y - a.y) * u;
+    }
+  }
+  return 0;
+}
+
 function evalOpenCurve(curve, time, slots, step) {
   const pts = curve.points;
   if (!pts.length) return 0;
@@ -106,9 +118,11 @@ function evalOpenCurve(curve, time, slots, step) {
     const [a, b, c, d] = [v(0), v(1), v(2), v(3)];
     if (curve.mode === 'step') return b;
     if (curve.mode === 'linear') return b + (c - b) * u;
+    if (curve.mode === 'segments') return i % 2 === 0 ? b + (c - b) * u : 0;
     if (curve.mode === 'ease') return b + (c - b) * (u * u * (3 - 2 * u));
     return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)));
   }
+  if (curve.mode === 'segments') return evalSegments(pts, time);
   if (pts.length === 1) return pts[0].y;
   if (time <= pts[0].x) return pts[0].y;
   const last = pts.length - 1;
@@ -135,8 +149,29 @@ function evalPeriodicCurve(curve, phase, sides) {
     const [a, b, c, d] = [v(0), v(1), v(2), v(3)];
     if (curve.mode === 'step') return b;
     if (curve.mode === 'linear') return b + (c - b) * u;
+    if (curve.mode === 'segments') return i % 2 === 0 ? b + (c - b) * u : 0;
     if (curve.mode === 'ease') return b + (c - b) * (u * u * (3 - 2 * u));
     return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)));
+  }
+  if (curve.mode === 'segments') {
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      const a = pts[i], b = pts[i + 1];
+      if (phase >= a.x && phase <= b.x) {
+        const dt = Math.max(1e-6, b.x - a.x);
+        const u = Math.max(0, Math.min(1, (phase - a.x) / dt));
+        return a.y + (b.y - a.y) * u;
+      }
+      if (sides === 'step' || sides === 'mirror') {
+        const sign = sides === 'mirror' ? -1 : 1;
+        const ax = a.x + 0.5, bx = b.x + 0.5;
+        if (phase >= ax && phase <= bx) {
+          const dt = Math.max(1e-6, bx - ax);
+          const u = Math.max(0, Math.min(1, (phase - ax) / dt));
+          return sign * (a.y + (b.y - a.y) * u);
+        }
+      }
+    }
+    return 0;
   }
   const full = pts.slice();
   if (sides === 'step') for (const p of pts) full.push({ x: p.x + 0.5, y: p.y });
@@ -239,7 +274,7 @@ const editAtPhase = (edits, c, p) => evalPeriodicCurve(edits.curves[c.name], p, 
 function bendPoint(c, startCurve, idx, delta, spread = +$('spread').value) {
   const out = clone(startCurve), n = out.points.length;
   if (!n) return;
-  const reach = Math.min(spread, Math.floor((n - 1) / 2));
+  const reach = out.mode === 'segments' ? 0 : Math.min(spread, Math.floor((n - 1) / 2));
   for (let k = -reach; k <= reach; k++) {
     let at = idx + k, sign = 1;
     if (c.sides === 'limb') at = ((at % n) + n) % n;
@@ -704,10 +739,10 @@ function sampleSeries(v, p) {
 function gaitDots(g, c) {
   const cv = g.edits.curves[c.name], d = duty(g.result), out = [];
   cv.points.forEach((pt, index) => {
-    const copies = c.sides === 'limb' ? [[pt.x, 1]] : [[pt.x, 1], [pt.x + 0.5, c.sides === 'mirror' ? -1 : 1]];
-    for (const [x, sign] of copies) {
+    const copies = c.sides === 'limb' ? [[pt.x, 1, 0]] : [[pt.x, 1, 0], [pt.x + 0.5, c.sides === 'mirror' ? -1 : 1, 1]];
+    for (const [x, sign, copy] of copies) {
       if (isFoot(c) && swingWindow(x, d) < 0.1 && !cv.explicit) continue;
-      out.push({ x, y: sign * pt.y, index, sign });
+      out.push({ x, y: sign * pt.y, index, sign, copy });
     }
   });
   return out;
@@ -727,9 +762,16 @@ function nearestGaitDot(e) {
 function drawPlot() {
   if (!motion.cycle) return drawPlayPlot();
   const g = gaits[gait], c = channelOf(channel), [ctx, w, h] = fit($('plot'));
-  const base = curve(g.base, c), now = nowCurve(g, c);
+  const cv = g.edits.curves[c.name], isSeg = cv.mode === 'segments';
+  const base = curve(g.base, c), now = nowCurve(g, c), d = duty(g.result);
   const rec = g.recording.cycle ? curve(g.recording.cycle, c, recScale(g)) : null;
-  const all = [...base, ...now, ...(rec || [])];
+  const rawDots = gaitDots(g, c).map((dot) => {
+    const share = isFoot(c) ? swingWindow(dot.x, d) : 1;
+    const val = isSeg ? sampleSeries(base, dot.x) + share * dot.y : sampleSeries(now, dot.x);
+    const unpaired = isSeg && cv.points.length % 2 === 1 && dot.index === cv.points.length - 1;
+    return { ...dot, val, unpaired };
+  });
+  const all = [...base, ...now, ...(rec || []), ...(isSeg ? rawDots.map((q) => q.val) : [])];
   if (!bending) {
     let lo = Math.min(...all), hi = Math.max(...all);
     const pad = Math.max(0.12 * (hi - lo), 4);
@@ -739,7 +781,6 @@ function drawPlot() {
   const X = (p) => L + p * W, Y = (v) => 6 + ((hi - v) / (hi - lo)) * H;
 
   // When this side's foot is down (for the body: the left foot, then the right one).
-  const d = duty(g.result);
   ctx.fillStyle = '#e2ddd1';
   const spans = c.sides === 'limb' ? [[0, d]] : [[0, d], [0.5, 0.5 + d]];
   for (const [a, b] of spans) ctx.fillRect(X(a), 6, X(Math.min(b, 1)) - X(a), H);
@@ -774,16 +815,30 @@ function drawPlot() {
   ctx.fill();
   if (rec) line(rec, COLORS.rec.near, 2.5);
   line(base, '#8a8478', 1.5, [5, 4]);
-  line(now, COLORS.now.near, 2.5);
+  line(now, isSeg ? 'rgba(215, 95, 20, 0.35)' : COLORS.now.near, isSeg ? 2 : 2.5);
+
+  const dots = rawDots.map((dot) => ({ ...dot, px: X(dot.x), py: Y(dot.val) }));
+  if (isSeg) {
+    ctx.strokeStyle = COLORS.now.near;
+    ctx.lineWidth = 2.8;
+    for (let k = 0; k + 1 < cv.points.length; k += 2) {
+      for (const copy of [0, 1]) {
+        const a = dots.find((q) => q.index === k && q.copy === copy);
+        const b = dots.find((q) => q.index === k + 1 && q.copy === copy);
+        if (a && b) {
+          ctx.beginPath();
+          ctx.moveTo(a.px, a.py);
+          ctx.lineTo(b.px, b.py);
+          ctx.stroke();
+        }
+      }
+    }
+  }
 
   const play = wrap(clock / g.result.cycle_time);
   ctx.strokeStyle = '#232019'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(X(play), 6); ctx.lineTo(X(play), 6 + H); ctx.stroke();
 
-  const dots = gaitDots(g, c).map((dot) => {
-    const val = sampleSeries(now, dot.x);
-    return { ...dot, px: X(dot.x), py: Y(val), val };
-  });
   Object.assign(plotMap, { L, W, H, n: now.length, dots, base, now, rec });
 
   const sel = selectedPoint && selectedPoint.kind === 'gait' ? selectedPoint.index : null;
@@ -793,22 +848,27 @@ function drawPlot() {
     const isHot = hot && hot.index === dot.index && Math.abs(hot.x - dot.x) < 1e-3;
     ctx.beginPath();
     ctx.arc(dot.px, dot.py, isHot ? 7 : isSel ? 6 : 4.5, 0, 7);
-    ctx.fillStyle = dot.y ? COLORS.now.near : '#f8f6f1';
+    ctx.fillStyle = dot.unpaired ? '#f8f6f1' : (dot.y ? COLORS.now.near : '#f8f6f1');
     ctx.fill();
     ctx.strokeStyle = isSel ? '#232019' : COLORS.now.near;
     ctx.lineWidth = isSel ? 2.5 : 2;
+    if (dot.unpaired) ctx.setLineDash([3, 2]);
     ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   const active = hot || (sel !== null ? dots.find((q) => q.index === sel) : null);
   const u = c.unit === 'deg' ? '°' : ' cm', f = (v) => v.toFixed(1) + u;
   if (!active) {
-    $('readout').textContent = 'Drag a point up/down · Shift+drag to move in phase · Double-click to add · Right-click or Delete to remove.';
+    $('readout').textContent = isSeg
+      ? 'Linear segments (pairs): double-click to place pairs (p0→p1, gap, p2→p3) · Shift+drag to move in phase · Right-click or Delete to remove.'
+      : 'Drag a point up/down · Shift+drag to move in phase · Double-click to add · Right-click or Delete to remove.';
   } else {
     const bVal = sampleSeries(base, active.x), nVal = sampleSeries(now, active.x);
     const rVal = rec ? sampleSeries(rec, active.x) : null;
+    const extra = active.unpaired ? ' (unpaired start — add one more point to complete segment)' : '';
     $('readout').textContent = `At ${(active.x * 100).toFixed(1)}% of the stride: without edits ${f(bVal)}, ` +
-      `edit ${active.y > 0 ? '+' : ''}${f(active.y)}, now ${f(nVal)}` + (rVal !== null ? `, recorded ${f(rVal)}` : '');
+      `edit ${active.y > 0 ? '+' : ''}${f(active.y)}, now ${f(nVal)}` + (rVal !== null ? `, recorded ${f(rVal)}` : '') + extra;
   }
   showPointBar();
 }
@@ -944,6 +1004,10 @@ function contextPlot(e) {
 function setFormula(mode) {
   if (!motion.cycle) return setPlayFormula(mode);
   const before = snapshot(), cv = gaits[gait].edits.curves[channel];
+  if (mode === 'segments' && !cv.explicit && cv.points.every((p) => p.y === 0)) {
+    cv.points = [];
+    selectedPoint = null;
+  }
   cv.mode = mode;
   if (mode !== 'smooth') cv.explicit = true;
   remember(before);

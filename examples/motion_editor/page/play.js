@@ -202,10 +202,11 @@ function playBend(start, at, name, delta) {
       idx = out.points.findIndex((p) => Math.abs(p.x - at.x) < 1e-3);
     }
     const basePts = out.points.map((p) => p.y);
-    for (let k = -reach; k <= reach; k++) {
+    const r = out.mode === 'segments' ? 0 : reach;
+    for (let k = -r; k <= r; k++) {
       const i = idx + k;
       if (i < 0 || i >= out.points.length) continue;
-      const v = basePts[i] + sign * delta * 0.5 * (1 + Math.cos((Math.PI * k) / (reach + 1)));
+      const v = basePts[i] + sign * delta * 0.5 * (1 + Math.cos((Math.PI * k) / (r + 1)));
       out.points[i].y = clampLimit(v);
     }
     set.curves[stored] = out;
@@ -499,7 +500,10 @@ function drawPlayPlot() {
   if (!bending) {
     // (After an impact arms and legs can turn right round, which would flatten the part to edit.)
     const near = (_, i) => wins.some((x) => i / 60 > x.from - 0.1 && i / 60 < x.to + 0.2);
-    const seen = [...base.filter(near), ...now.filter(near)], all = seen.length ? seen : [...base, ...now], lo = Math.min(...all), hi = Math.max(...all), pad = Math.max(0.12 * (hi - lo), 6);
+    const segDotVals = playDots(p, wins, channel)
+      .filter((dot) => sets[dot.move].edits.curves[dot.stored].mode === 'segments')
+      .map((dot) => base[Math.max(0, Math.min(n - 1, Math.round(dot.t * 60)))] + dot.y);
+    const seen = [...base.filter(near), ...now.filter(near), ...segDotVals], all = seen.length ? seen : [...base, ...now], lo = Math.min(...all), hi = Math.max(...all), pad = Math.max(0.12 * (hi - lo), 6);
     plotMap = { lo: lo - pad, hi: hi + pad };
   }
   const { lo, hi } = plotMap, L = 48, W = w - L - 8, H = h - 30;
@@ -539,15 +543,47 @@ function drawPlayPlot() {
     ctx.save(); ctx.beginPath(); ctx.rect(L, 6, W, H); ctx.clip();
     ctx.beginPath(); v.forEach((y, i) => ctx[i ? 'lineTo' : 'moveTo'](X(i / 60), Y(y))); ctx.stroke(); ctx.restore(); ctx.setLineDash([]);
   };
+  const activeWinSeg = wins.some((w) => {
+    const [stored] = kept(w.name, channel);
+    return sets[w.name].edits.curves[stored].mode === 'segments';
+  });
   line(base, '#8a8478', 1.5, [5, 4]);
-  line(now, COLORS.now.near, 2.5);
-  ctx.strokeStyle = '#232019'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(X(clock), 6); ctx.lineTo(X(clock), 6 + H); ctx.stroke();
+  line(now, activeWinSeg ? 'rgba(215, 95, 20, 0.35)' : COLORS.now.near, activeWinSeg ? 2 : 2.5);
 
   const dots = playDots(p, wins, channel).map((dot) => {
     const idx = Math.max(0, Math.min(n - 1, Math.round(dot.t * 60)));
-    return { ...dot, px: X(dot.t), py: Y(now[idx]), val: now[idx], frameIdx: idx };
+    const cv = sets[dot.move].edits.curves[dot.stored];
+    const isSeg = cv.mode === 'segments';
+    const val = isSeg ? base[idx] + dot.y : now[idx];
+    const unpaired = isSeg && cv.points.length % 2 === 1 && dot.index === cv.points.length - 1;
+    return { ...dot, px: X(dot.t), py: Y(val), val, frameIdx: idx, isSeg, unpaired };
   });
+
+  if (activeWinSeg) {
+    ctx.strokeStyle = COLORS.now.near;
+    ctx.lineWidth = 2.8;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(L, 6, W, H); ctx.clip();
+    for (const w of wins) {
+      const [stored] = kept(w.name, channel), cv = sets[w.name].edits.curves[stored];
+      if (cv.mode !== 'segments') continue;
+      for (let k = 0; k + 1 < cv.points.length; k += 2) {
+        const a = dots.find((q) => q.move === w.name && q.index === k);
+        const b = dots.find((q) => q.move === w.name && q.index === k + 1);
+        if (a && b) {
+          ctx.beginPath();
+          ctx.moveTo(a.px, a.py);
+          ctx.lineTo(b.px, b.py);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = '#232019'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(X(clock), 6); ctx.lineTo(X(clock), 6 + H); ctx.stroke();
+
   Object.assign(plotMap, { L, W, H, length, dots, wins, base, now });
 
   const sel = selectedPoint && selectedPoint.kind === 'play' ? selectedPoint : null;
@@ -556,15 +592,21 @@ function drawPlayPlot() {
     const isSel = sel && sel.move === dot.move && sel.index === dot.index;
     const isHot = hot && hot.move === dot.move && hot.index === dot.index;
     ctx.beginPath(); ctx.arc(dot.px, dot.py, isHot ? 7 : isSel ? 6 : 4.5, 0, 7);
-    ctx.fillStyle = dot.y ? COLORS.now.near : '#f8f6f1';
-    ctx.fill(); ctx.strokeStyle = isSel ? '#232019' : COLORS.now.near; ctx.lineWidth = isSel ? 2.5 : 2; ctx.stroke();
+    ctx.fillStyle = dot.unpaired ? '#f8f6f1' : (dot.y ? COLORS.now.near : '#f8f6f1');
+    ctx.fill(); ctx.strokeStyle = isSel ? '#232019' : COLORS.now.near; ctx.lineWidth = isSel ? 2.5 : 2;
+    if (dot.unpaired) ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
   const active = hot || (sel ? dots.find((d) => d.move === sel.move && d.index === sel.index) : null);
   if (!active) {
-    $('readout').textContent = 'Drag a point up/down · Shift+drag to move in time · Double-click to add · Right-click or Delete to remove.';
+    $('readout').textContent = activeWinSeg
+      ? 'Linear segments (pairs): double-click to place pairs (p0→p1, gap, p2→p3) · Shift+drag to move in time · Right-click or Delete to remove.'
+      : 'Drag a point up/down · Shift+drag to move in time · Double-click to add · Right-click or Delete to remove.';
   } else {
     const u = j.unit === 'deg' ? '°' : ' cm', i = Math.max(0, Math.min(n - 1, Math.round(active.t * 60)));
-    $('readout').textContent = `At ${active.t.toFixed(2)} s (${active.x.toFixed(2)} s in move): without edits ${base[i].toFixed(0)}${u}, aim shifted by ${active.y > 0 ? '+' : ''}${active.y}${u}, now ${now[i].toFixed(0)}${u}`;
+    const extra = active.unpaired ? ' (unpaired start — add one more point to complete segment)' : '';
+    $('readout').textContent = `At ${active.t.toFixed(2)} s (${active.x.toFixed(2)} s in move): without edits ${base[i].toFixed(0)}${u}, aim shifted by ${active.y > 0 ? '+' : ''}${active.y}${u}, now ${now[i].toFixed(0)}${u}${extra}`;
   }
   showPlayPointBar();
 }
@@ -738,7 +780,11 @@ function setPlayFormula(mode) {
     const w = wins.find((x) => x.name === m);
     for (const c of both) {
       const [stored] = kept(m, c), cv = sets[m].edits.curves[stored];
-      if (mode !== 'smooth') {
+      if (mode === 'segments' && !cv.explicit && cv.points.every((pt) => pt.y === 0)) {
+        cv.points = [];
+        cv.explicit = true;
+        selectedPoint = null;
+      } else if (mode !== 'smooth') {
         if (w) promoteMoveCurve(w, cv);
         else cv.explicit = true;
       }

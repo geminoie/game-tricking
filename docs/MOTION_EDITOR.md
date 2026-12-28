@@ -125,14 +125,14 @@ The results are in `target/motion-editor/`, which git ignores, and are replaced 
 Every edited point is one line. Values are offsets added to what the code produces, so an empty file changes nothing.
 
 ```text
-curve,<walk|jog|sprint|move>,<channel>,<smooth|linear|ease|step>
+curve,<walk|jog|sprint|move>,<channel>,<smooth|linear|segments|ease|step>
 key,<walk|jog|sprint>,<channel>,<phase>,<offset in deg or cm>
 number,<walk|jog|sprint>,<contact_time|step_rate|landing_ahead|step_width|turn_lean|turn_rate>,<offset>
 joint,<move>,<channel>,<seconds since it began>,<offset in deg or cm>
 number,<move>,<push_strength|wind_up|notice|pace|hands_early|hand_height|hands_apart|wall_distance>,<offset in %, s or cm>
 ```
 
-For strides (`key`), phase 0 is that side's foot landing and 0.5 is the other foot's; between the speeds of the walk (1.1 m/s), the jog (1.8 m/s) and the sprint (5.8 m/s) the neighbouring sets blend. A `curve` line is optional and only written when you change a curve's interpolation formula or add/remove/reposition its control points; without one, points sit on the default grid (8 or 16 points per stride, 0.05 s apart for moves, 0.1 s for getting up) with smooth Catmull-Rom interpolation. `src/motion_edits.rs` reads the file and lists the channels; `src/move_edits.rs` handles single moves and explains how to make another motion editable.
+For strides (`key`), phase 0 is that side's foot landing and 0.5 is the other foot's; between the speeds of the walk (1.1 m/s), the jog (1.8 m/s) and the sprint (5.8 m/s) the neighbouring sets blend. A `curve` line is optional and only written when you change a curve's interpolation formula (`smooth`, `linear`, `segments` for disjoint point pairs `p0→p1, gap, p2→p3` with `0` in gaps, `ease`, or `step`) or add/remove/reposition its control points; without one, points sit on the default grid (8 or 16 points per stride, 0.05 s apart for moves, 0.1 s for getting up) with smooth Catmull-Rom interpolation. `src/motion_edits.rs` reads the file and lists the channels; `src/move_edits.rs` handles single moves and explains how to make another motion editable.
 
 When the running code itself changes, saved offsets sit on top of the new motion. "Your edits" shows for each curve how far it is from the recording with and without the edit, in red when the motion would be closer without it, so an edit the code has caught up with is easy to find and clear.
 

@@ -192,6 +192,8 @@ pub enum CurveMode {
     Smooth,
     /// Straight line segments between consecutive points.
     Linear,
+    /// Disjoint linear segments formed by consecutive point pairs `(p0→p1, gap, p2→p3, ...)`.
+    Segments,
     /// Cubic ease-in-out (smoothstep) between consecutive points.
     Ease,
     /// Holds each point's value until the next point.
@@ -199,12 +201,19 @@ pub enum CurveMode {
 }
 
 impl CurveMode {
-    pub const ALL: [CurveMode; 4] = [CurveMode::Smooth, CurveMode::Linear, CurveMode::Ease, CurveMode::Step];
+    pub const ALL: [CurveMode; 5] = [
+        CurveMode::Smooth,
+        CurveMode::Linear,
+        CurveMode::Segments,
+        CurveMode::Ease,
+        CurveMode::Step,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             CurveMode::Smooth => "smooth",
             CurveMode::Linear => "linear",
+            CurveMode::Segments => "segments",
             CurveMode::Ease => "ease",
             CurveMode::Step => "step",
         }
@@ -214,6 +223,7 @@ impl CurveMode {
         match self {
             CurveMode::Smooth => "Smooth (Catmull-Rom)",
             CurveMode::Linear => "Linear",
+            CurveMode::Segments => "Linear segments (pairs)",
             CurveMode::Ease => "Ease (cubic)",
             CurveMode::Step => "Step (hold)",
         }
@@ -242,6 +252,20 @@ pub struct Curve {
     pub points: Vec<KeyPoint>,
 }
 
+/// Evaluates disjoint linear segments formed by consecutive pairs `(p0, p1), (p2, p3), ...`.
+/// Returns `0.0` outside any pair (in gaps between pairs or past an odd trailing point).
+fn eval_segments(pts: &[KeyPoint], x: f32) -> f32 {
+    for pair in pts.chunks_exact(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if x >= a.x && x <= b.x {
+            let dt = (b.x - a.x).max(1e-6);
+            let u = ((x - a.x) / dt).clamp(0.0, 1.0);
+            return a.y + (b.y - a.y) * u;
+        }
+    }
+    0.0
+}
+
 /// Evaluates one segment `p1 -> p2` with optional neighbors `p0` and `p3` at `x ∈ [p1.x, p2.x]`.
 fn eval_segment(mode: CurveMode, p0: KeyPoint, p1: KeyPoint, p2: KeyPoint, p3: KeyPoint, x: f32) -> f32 {
     let dt = (p2.x - p1.x).max(1e-6);
@@ -250,7 +274,7 @@ fn eval_segment(mode: CurveMode, p0: KeyPoint, p1: KeyPoint, p2: KeyPoint, p3: K
         CurveMode::Step => {
             if x >= p2.x { p2.y } else { p1.y }
         }
-        CurveMode::Linear => p1.y + (p2.y - p1.y) * u,
+        CurveMode::Linear | CurveMode::Segments => p1.y + (p2.y - p1.y) * u,
         CurveMode::Ease => {
             let s = u * u * (3.0 - 2.0 * u);
             p1.y + (p2.y - p1.y) * s
@@ -327,6 +351,7 @@ impl Curve {
             return match self.mode {
                 CurveMode::Step => b,
                 CurveMode::Linear => b + (c - b) * u,
+                CurveMode::Segments => if i % 2 == 0 { b + (c - b) * u } else { 0.0 },
                 CurveMode::Ease => {
                     let s = u * u * (3.0 - 2.0 * u);
                     b + (c - b) * s
@@ -335,6 +360,9 @@ impl Curve {
                     b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
                 }
             };
+        }
+        if self.mode == CurveMode::Segments {
+            return eval_segments(&self.points, time);
         }
         let pts = &self.points;
         if pts.len() == 1 {
@@ -381,6 +409,7 @@ impl Curve {
             return match self.mode {
                 CurveMode::Step => b,
                 CurveMode::Linear => b + (c - b) * u,
+                CurveMode::Segments => if i % 2 == 0 { b + (c - b) * u } else { 0.0 },
                 CurveMode::Ease => {
                     let s = u * u * (3.0 - 2.0 * u);
                     b + (c - b) * s
@@ -389,6 +418,29 @@ impl Curve {
                     b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
                 }
             };
+        }
+        if self.mode == CurveMode::Segments {
+            for pair in self.points.chunks_exact(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if phase >= a.x && phase <= b.x {
+                    let dt = (b.x - a.x).max(1e-6);
+                    let u = ((phase - a.x) / dt).clamp(0.0, 1.0);
+                    return a.y + (b.y - a.y) * u;
+                }
+                match sides {
+                    Sides::EachLimb => {}
+                    Sides::EachStep | Sides::Mirrored => {
+                        let sign = if sides == Sides::Mirrored { -1.0 } else { 1.0 };
+                        let (ax, bx) = (a.x + 0.5, b.x + 0.5);
+                        if phase >= ax && phase <= bx {
+                            let dt = (bx - ax).max(1e-6);
+                            let u = ((phase - ax) / dt).clamp(0.0, 1.0);
+                            return sign * (a.y + (b.y - a.y) * u);
+                        }
+                    }
+                }
+            }
+            return 0.0;
         }
         // Build the full [0, 1) periodic keyframe list according to symmetry.
         let mut full: Vec<KeyPoint> = Vec::with_capacity(self.points.len() * 2);
@@ -867,6 +919,55 @@ key,jog,chest_turn,0.30,-4
         // Periodic mirrored step gait: [0.10..0.30) = +8, [0.60..0.80) = -8.
         assert!((jog.at(Channel::ChestTurn, 0.20) - 8.0).abs() < 1e-4);
         assert!((jog.at(Channel::ChestTurn, 0.70) - -8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn linear_segments_connect_pairs_with_zero_gaps_and_round_trip() {
+        let csv = "\
+curve,front-flip,l_knee,segments
+joint,front-flip,l_knee,0.10,10
+joint,front-flip,l_knee,0.30,30
+joint,front-flip,l_knee,0.50,40
+joint,front-flip,l_knee,0.70,0
+joint,front-flip,l_knee,0.90,25
+curve,jog,foot_height,segments
+key,jog,foot_height,0.10,10
+key,jog,foot_height,0.30,20
+key,jog,foot_height,0.60,-10
+key,jog,foot_height,0.80,10
+curve,jog,chest_turn,segments
+key,jog,chest_turn,0.05,10
+key,jog,chest_turn,0.25,20
+key,jog,chest_turn,0.40,15
+";
+        let e = RunEdits::parse(csv).unwrap();
+        assert_eq!(RunEdits::parse(&e.to_csv()).unwrap(), e);
+        let at_move = |t| e.moves.at(Move::FrontFlip, crate::move_edits::Joint::LeftKnee, t);
+        // Before first pair -> 0
+        assert!((at_move(0.05) - 0.0).abs() < 1e-4);
+        // Inside pair 1 [0.10, 0.30]: linear 10 -> 30
+        assert!((at_move(0.10) - 10.0).abs() < 1e-4);
+        assert!((at_move(0.20) - 20.0).abs() < 1e-4);
+        assert!((at_move(0.30) - 30.0).abs() < 1e-4);
+        // Gap between pair 1 and pair 2 -> 0 (non-continuous!)
+        assert!((at_move(0.40) - 0.0).abs() < 1e-4);
+        // Inside pair 2 [0.50, 0.70]: linear 40 -> 0
+        assert!((at_move(0.60) - 20.0).abs() < 1e-4);
+        // After pair 2 (including trailing unpaired point at 0.90) -> 0
+        assert!((at_move(0.80) - 0.0).abs() < 1e-4);
+        assert!((at_move(0.95) - 0.0).abs() < 1e-4);
+
+        let jog = e.at_speed(Gait::Jog.speed());
+        // EachLimb gait: pair 1 [0.10, 0.30] -> 15 at 0.20, gap at 0.45 -> 0, pair 2 [0.60, 0.80] -> 0 at 0.70, no wrap at 0.95 -> 0
+        assert!((jog.at(Channel::FootHeight, 0.20) - 15.0).abs() < 1e-3);
+        assert!((jog.at(Channel::FootHeight, 0.45) - 0.0).abs() < 1e-3);
+        assert!((jog.at(Channel::FootHeight, 0.70) - 0.0).abs() < 1e-3);
+        assert!((jog.at(Channel::FootHeight, 0.95) - 0.0).abs() < 1e-3);
+        // Mirrored gait: pair 1 [0.05, 0.25] -> +15 at 0.15, mirrored [0.55, 0.75] -> -15 at 0.65,
+        // and trailing unpaired point at 0.40 must not pair across the half-cycle.
+        assert!((jog.at(Channel::ChestTurn, 0.15) - 15.0).abs() < 1e-3);
+        assert!((jog.at(Channel::ChestTurn, 0.45) - 0.0).abs() < 1e-3);
+        assert!((jog.at(Channel::ChestTurn, 0.65) - -15.0).abs() < 1e-3);
     }
 
     /// Visible ankle height range and mean trunk lean of a steady run with these edits.
