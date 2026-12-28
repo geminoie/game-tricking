@@ -114,6 +114,9 @@ approved. The page says which scenes are approved, by whom and when, and which a
    - **Knees and elbows:** do they bend the right way?
    - **Standing up:** does the body rise by pushing with arms and legs, or is it pulled up?
    - **Ghosting in the last row:** which limb is off, and does it grow over time?
+
+   Eight moments can miss a quick swing. [Step 6 of the skill](../.agents/skills/video-to-motion-reference/SKILL.md) makes pictures of the
+   moments in between, and says what to look for beside a real person.
 4. Report each scene in one line: its name, the result, what a person would see, and whether your task
    asked for it. Attach the videos of what changed. Example: "turn-90-sprint: CHANGED. The hips tilt
    12° less into the turn. Not meant."

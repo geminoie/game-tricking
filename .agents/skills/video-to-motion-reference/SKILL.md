@@ -107,8 +107,7 @@ cargo motion-guard note-gaps back-flip
 cargo test --release --example motion_guard
 ```
 
-Watch the video: green is the person, orange the game. They take off and touch down together, and the person
-must face the same way and turn the same way. For the film beside them:
+Then look at the stick figures (step 6). For the film beside them:
 
 ```bash
 python3 scripts/video_reference/film.py target/motion-guard back-flip clip.mp4 joints.npz out.mp4 \
@@ -122,7 +121,70 @@ Never run it to hide a gap that grew.
 **None of this approves a motion.** `cargo motion-guard approve` takes a person's word, however close to the
 reference it is.
 
-## 6. Check that it catches something
+## 6. Look at the stick figures, picture by picture
+
+**Always do this, also when every number is fine.** The numbers look at a few moments, and only at what somebody
+thought of measuring. An agent can't play the video, so open the pictures. Reading `report.md` doesn't replace them.
+
+**First the contact sheet,** `target/motion-guard/sheets/SCENE.png`: eight moments from left to right. The rows are the
+real person (green), the game now (orange), both over each other, and the game's own picture. A scene with an
+approved version has that too. The left arm and leg are dark, the right ones light, and the nose shows where the face points.
+
+Check that the take itself is right before you judge the game by it: the person faces the same way as the game, turns the same way, and
+leaves the floor and lands in the same columns. If not, go back to step 4.
+
+**Then the moments in between.** Eight pictures are 0.2 s apart, and an arm can swing all the way round in that time. This makes four
+pictures of the slowed-down part, each with eight moments 1/30 s apart: take-off, the middle of the flight, touchdown, and after it.
+
+```bash
+SCENE=back-flip
+LAST=1.50        # the time over the last column of the contact sheet
+python3 - $SCENE $LAST <<'EOF'
+import json, subprocess, sys
+scene, last = sys.argv[1], float(sys.argv[2])
+video = f"target/motion-guard/videos/{scene}.mp4"
+found = [s for s in json.load(open("target/motion-guard/report.json"))["scenes"] if s["id"] == scene][0]
+off, on = found["person"]["take_off"][0], found["person"]["touchdown"][0]   # no person on file: read them off the sheet
+length = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]))
+for name, t in [("1-take-off", off - 0.13), ("2-air", (off + on) / 2 - 0.13), ("3-touchdown", on - 0.13), ("4-after", on + 0.13)]:
+    t = max(0.0, min(t, last - 0.27))
+    out = f"target/motion-guard/sheets/{scene}-{name}.png"
+    # The video ends with the slow part, four times slower and 60 pictures a second.
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(length - 4 * (last - t)), "-i", video, "-vf",
+                    r"select=not(mod(n\,8)),crop=iw:470:0:55,scale=900:-1,tile=2x4", "-frames:v", "1", out], check=True)
+    print(out)
+EOF
+```
+
+Open all four. The time is printed over each moment. For one moment in full size, with the game's picture and the
+numbers: `ffmpeg -ss SECONDS -i VIDEO -frames:v 1 one.png`, with `SECONDS` as in the
+script: `length - 4 * (last - t)`.
+
+**What to look for,** the game beside the person:
+
+| Where | Ask |
+|---|---|
+| Arms | Are they where the person's are, at the same moment? Do they lead the jump, or come up after it? Does one go behind the back, or do both fly somewhere the person's never go? |
+| Back | Does it bend the way the person's does? Is it straight as a board where the person is already folding? |
+| Hips and knees | Do they fold and open in the same order? Does a knee or an elbow bend the wrong way? |
+| Turning | Is it even from picture to picture? Does the trunk stand up by itself, all at once, while the body is still in the air? |
+| Feet | Do both leave the floor and land together, stay where they were put down, and stay above the grid? |
+| After landing | Do the shoulders come down over the feet, or behind them? Does the body push itself up, or is it pulled? What do the arms do once the trick is over? |
+| Both over each other | Which limb is off, and does it grow, or is it only late? Being higher up is mostly the game's gravity. |
+
+The arm and leg away from the film's camera are the least certain part of the person. Where only they differ, look at the film.
+
+**Write down what you saw** for each of the four, in a viewer's words, and next to it whether a number caught it. What no number
+caught is the reason for this step: report it, and if it can be measured, propose a number for `TRAITS`.
+
+On Dec 28, 2026 the pictures of the back flip showed these. The numbers only had them as part of an average, or not at all:
+
+- After landing, both arms swing back and up behind the body to shoulder height. The person keeps them in front.
+- Upside down, the right elbow points out behind the back, where the person reaches for the knees.
+- Just after take-off the body is straight as a board, where the person's hips are already folding.
+- The trunk stands up all at once, in the last 0.15 s before touchdown. The number only says that it is upright when it lands.
+
+## 7. Check that it catches something
 
 A reference that nothing can fail is worth nothing. Spoil the motion and see `BROKEN`, then bring it closer to
 the person and see the gap shrink:
@@ -139,8 +201,8 @@ cargo motion-guard check back-flip --edits /tmp/stiff.csv     # legs that don't 
 ## What to report
 
 Per scene: which numbers are unlike a person and by how much, in words a viewer would use ("the arms hang at
-take-off, people have them overhead"), with the video. Say how many people are on file. Say what the
-reference can't tell.
+take-off, people have them overhead"), with the video. Then what you saw in the
+pictures that no number names (step 6). Say how many people are on file, and what the reference can't tell.
 
 ## How far to trust it
 
