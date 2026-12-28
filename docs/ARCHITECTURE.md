@@ -29,6 +29,7 @@ game-tricking/
 │   ├── foot_lock.rs           # Visual foot planting, step clearance, and 2-bone analytical leg IK
 │   ├── motion_edits.rs        # Cyclic gait curve/number offsets loaded from assets/motion/run_edits.csv
 │   ├── move_edits.rs          # One-shot move joint-aim & timing offsets (jumps, tricks, falls, walls)
+│   ├── trick_program.rs       # Data-driven multi-phase physics trick engine (.trick parser, runner, auto-tuner)
 │   ├── tricks.rs              # Motion-based slow-mo detector, 12-trick classifier, XP/combo/grading
 │   ├── character.rs           # 21-bone glTF skeleton binder, visual sync, trails, wind ribbons, shadows
 │   ├── character_mesh.rs      # Fallback procedural capsule/mesh helpers
@@ -51,7 +52,8 @@ game-tricking/
 │   ├── mocap/                 # Baked 100STYLE jog cycle/track, CMU get-up clips, and CREDITS.md
 │   ├── models/                # 76k-triangle dual-PBR rigged 21-bone glTF character + raw sculpts
 │   ├── motion/                # Hand-edited motion offsets (run_edits.csv)
-│   └── shaders/               # WGSL custom painterly shader
+│   ├── shaders/               # WGSL custom painterly shader
+│   └── tricks/                # Data-driven multi-phase physics tricks (webster, aerial, gainer_flash .trick)
 ├── examples/
 │   ├── motion_editor/         # Local web motion editor (`cargo motion-editor`)
 │   ├── motion_guard/          # Motion regression runner & video comparator (`cargo motion-guard`)

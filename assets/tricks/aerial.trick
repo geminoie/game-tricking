@@ -1,0 +1,18 @@
+# Physics trick program
+id,aerial
+title,Aerial (No-Hands Cartwheel)
+description,No-hands cartwheel launched from a single-foot dip with a wide straddle split over the apex
+approach,jog,0.85,flat
+
+phase,dip,until=time:0.12,contact=single_foot_left,stiffness=1.10,blend=0.07,pelvis_h=0.80
+  pose,bend=14.0,side_lean=20.0,l_arm=36.0,r_arm=20.0,l_arm_out=48.0,r_arm_out=48.0,l_elbow=22.0,r_elbow=22.0,l_thigh=24.0,r_thigh=-18.0,l_knee=30.0,r_knee=16.0
+
+phase,push,until=airborne_or:0.11,contact=single_foot_left,stiffness=1.25,blend=0.05,pelvis_h=0.94
+  push,up=5.40,fwd=1.50,side=1.40,flip=0.00,twist=0.00,roll=8.20,duration=0.085
+  pose,bend=6.0,side_lean=18.0,l_arm=72.0,r_arm=72.0,l_arm_out=95.0,r_arm_out=95.0,l_elbow=16.0,r_elbow=16.0,l_thigh=16.0,r_thigh=16.0,l_thigh_out=48.0,r_thigh_out=48.0,l_knee=12.0,r_knee=12.0
+
+phase,straddle,until=time:0.42,contact=none,stiffness=1.25,blend=0.08
+  pose,bend=4.0,side_lean=8.0,l_arm=65.0,r_arm=65.0,l_arm_out=105.0,r_arm_out=105.0,l_elbow=20.0,r_elbow=20.0,l_thigh=14.0,r_thigh=14.0,l_thigh_out=58.0,r_thigh_out=58.0,l_knee=14.0,r_knee=14.0
+
+phase,open,until=grounded_or:0.65,contact=none,stiffness=1.05,blend=0.09
+  pose,bend=8.0,l_arm=24.0,r_arm=24.0,l_arm_out=32.0,r_arm_out=32.0,l_elbow=20.0,r_elbow=20.0,l_thigh=12.0,r_thigh=12.0,l_thigh_out=10.0,r_thigh_out=10.0,l_knee=20.0,r_knee=20.0

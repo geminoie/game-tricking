@@ -15,6 +15,7 @@ mod cycle;
 mod guard;
 mod play;
 mod recording;
+mod tricks;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -243,9 +244,31 @@ impl Editor {
             ("GET", "/editor.js", _) => self.page_file("editor.js", "text/javascript; charset=utf-8"),
             ("GET", "/play.js", _) => self.page_file("play.js", "text/javascript; charset=utf-8"),
             ("GET", "/check.js", _) => self.page_file("check.js", "text/javascript; charset=utf-8"),
+            ("GET", "/tricks.js", _) => self.page_file("tricks.js", "text/javascript; charset=utf-8"),
             ("GET", "/style.css", _) => self.page_file("style.css", "text/css; charset=utf-8"),
             ("GET", "/api/setup", _) => self.setup().map_or_else(|e| refuse("500 Internal Server Error", &e), json),
             ("GET", "/api/saved", _) => self.saved().map_or_else(|e| refuse("500 Internal Server Error", &e), json),
+            ("GET", "/api/tricks", _) => {
+                tricks::list_json(&self.repo).map_or_else(|e| refuse("500 Internal Server Error", &e), json)
+            }
+            ("POST", "/api/tricks/play", _) => {
+                let played = body().map_err(String::from).and_then(tricks::play_json);
+                played.map_or_else(|e| refuse("400 Bad Request", &e), json)
+            }
+            ("POST", "/api/tricks/autotune", _) => {
+                let tuned = body().map_err(String::from).and_then(tricks::autotune_json);
+                tuned.map_or_else(|e| refuse("400 Bad Request", &e), json)
+            }
+            ("POST", "/api/tricks/save", _) => {
+                let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+                let saved = body().map_err(String::from).and_then(|t| tricks::save(&self.repo, t));
+                saved.map_or_else(|e| refuse("400 Bad Request", &e), json)
+            }
+            ("POST", "/api/tricks/delete", _) => {
+                let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+                let deleted = body().map_err(String::from).and_then(|id| tricks::delete(&self.repo, id));
+                deleted.map_or_else(|e| refuse("400 Bad Request", &e), json)
+            }
             ("POST", "/api/preview", Some(g)) => {
                 let cycle = body().map_err(String::from).and_then(RunEdits::parse).and_then(|e| Cycle::of_game(g, &e));
                 cycle.map_or_else(|e| refuse("400 Bad Request", &e), |c| json(c.to_json()))

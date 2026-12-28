@@ -389,6 +389,7 @@ pub(crate) struct GroundHand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMode {
     Fall(crate::falling::FallPhase),
+    TrickProgram,
     Vault(crate::vault::VaultPhase),
     SafetyRoll,
     Cartwheel(CartwheelPhase),
@@ -578,6 +579,8 @@ pub struct ParkourWorld {
     pub walls: crate::walls::Walls,
     /// The recording that brings the character back to its feet, while one plays.
     pub get_up: Option<crate::get_up::GetUp>,
+    /// Data-driven multi-phase physics trick executor (`src/trick_program.rs`).
+    pub trick_program: crate::trick_program::TrickProgramRunner,
 }
 
 /// Knobs for how much of grounded running the legs do versus external support forces (issue #1).
@@ -616,6 +619,8 @@ impl ParkourWorld {
     pub fn action_mode(&self, telem: &PhysicsTelemetry) -> ActionMode {
         if self.fall.phase != crate::falling::FallPhase::None {
             ActionMode::Fall(self.fall.phase)
+        } else if self.trick_program.is_active() {
+            ActionMode::TrickProgram
         } else if self.vault.is_active() {
             ActionMode::Vault(self.vault.phase)
         } else if self.safety_roll.is_active() {
@@ -755,6 +760,7 @@ impl ParkourWorld {
             collisions: crate::collisions::Collisions::default(),
             walls: crate::walls::Walls::default(),
             get_up: None,
+            trick_program: crate::trick_program::TrickProgramRunner::default(),
         }
     }
 
@@ -1538,6 +1544,7 @@ impl ParkourWorld {
         self.ground_tuck += (gtuck_target - self.ground_tuck) * (dt * 14.5).clamp(0.0, 1.0);
 
         let airborne_neutral = self.push.phase != PushPhase::AirAttempt
+            && !self.trick_program.is_active()
             && !telem.feet_grounded
             && !telem.hands_grounded
             && !self.has_real_airborne_spin()
@@ -1660,9 +1667,12 @@ impl ParkourWorld {
         );
         self.shape_vault(&mut raw_pose);
         self.edit_aim(&mut raw_pose, &self.joint_limits);
+        self.trick_program
+            .apply_pose(&mut raw_pose, &self.joint_limits);
 
         let in_trick_pose = input.arm_tuck
             || self.safety_roll.is_active()
+            || self.trick_program.is_active()
             || jump_prep > 0.05
             || jump_launch > 0.05
             || in_wall_kick_seq
@@ -1734,11 +1744,20 @@ impl ParkourWorld {
         let continue_cartwheel = self.cartwheel.is_continuing(telem);
 
         // 2. Grounded balance, height support & hip-driven locomotion
+        let trick_hand_contact = self.trick_program.current_phase().is_some_and(|p| {
+            matches!(
+                p.contact,
+                crate::trick_program::ContactMode::BothHands
+                    | crate::trick_program::ContactMode::LeftHand
+                    | crate::trick_program::ContactMode::RightHand
+            )
+        });
         if (telem.feet_grounded
             || (bouncing
                 && pelvis_iso.translation.vector.y - telem.ground_y < pose.target_pelvis_height))
             && !wants_hand_plant
             && !continue_cartwheel
+            && !trick_hand_contact
             && self.cartwheel.punch_timer <= 0.0
             && self.takeoff_drive.remaining <= 0.0
             && self.push.phase != PushPhase::Extend
@@ -1783,7 +1802,10 @@ impl ParkourWorld {
         // 5b. Airborne Wall-Kick
         self.step_wall_kick(dt, input, telem, wall_n);
 
-        // 5c. Smooth contact-window velocity takeoff drive (cartwheel / wall-kick)
+        // 5b2. Data-driven multi-phase physics trick program
+        self.step_trick_program(dt, telem, heading_fwd, heading_right);
+
+        // 5c. Smooth contact-window velocity takeoff drive (cartwheel / wall-kick / trick program)
         self.apply_takeoff_drive(dt);
 
         // 6. Free-fall angular momentum latch & neutral jump stabilization
@@ -2197,6 +2219,8 @@ impl ParkourWorld {
             let g = gain(auth.torso);
             let sp_stiff = if self.safety_roll.is_active() {
                 6800.0
+            } else if self.trick_program.is_active() {
+                2400.0 * self.trick_program.stiffness_scale()
             } else if tight_ball_tuck || opening_flip_motor {
                 2600.0
             } else if in_cartwheel_motor {
@@ -2208,6 +2232,8 @@ impl ParkourWorld {
             };
             let sp_damp = if self.safety_roll.is_active() {
                 152.0
+            } else if self.trick_program.is_active() {
+                96.0 * self.trick_program.stiffness_scale().sqrt()
             } else if tight_ball_tuck || opening_flip_motor {
                 100.0
             } else if in_cartwheel_motor {
@@ -2291,6 +2317,10 @@ impl ParkourWorld {
 
         let (sh_stiff, sh_damp, el_stiff, el_damp) = if wall_kick_arms || in_cartwheel_motor {
             (sh_stiff, sh_damp, el_stiff, el_damp)
+        } else if self.trick_program.is_active() {
+            let s = self.trick_program.stiffness_scale();
+            let d = s.sqrt();
+            (3600.0 * s, 104.0 * d, 3200.0 * s, 96.0 * d)
         } else {
             let g = gain(auth.arms[0].min(auth.arms[1]));
             (sh_stiff * g, sh_damp * g.sqrt(), el_stiff * g, el_damp * g.sqrt())
@@ -2421,6 +2451,16 @@ impl ParkourWorld {
 
         let (hip_stiff, hip_damp, hip_z_stiff, knee_stiff, knee_damp) = if wall_kick_legs {
             (hip_stiff, hip_damp, hip_z_stiff, knee_stiff, knee_damp)
+        } else if self.trick_program.is_active() {
+            let s = self.trick_program.stiffness_scale();
+            let d = s.sqrt();
+            (
+                3200.0 * s,
+                104.0 * d,
+                2600.0 * s,
+                2800.0 * s,
+                98.0 * d,
+            )
         } else {
             let g = gain(auth.legs[0].min(auth.legs[1])) * (1.0 - 0.9 * physical);
             (

@@ -57,10 +57,15 @@ async function startCheck() {
 
 function openCheck(open) {
   $('check').hidden = !open;
+  if ($('studio')) $('studio').hidden = true;
   $('editor').hidden = open;
   $('motion-title').hidden = open;
   $('back').hidden = !open;
   $('show-check').hidden = open;
+  if ($('show-studio')) $('show-studio').hidden = open;
+  $('undo').hidden = false;
+  $('redo').hidden = false;
+  $('save').hidden = false;
   if (!open) return refresh();
   scrollTo(0, 0);
   if (!checking() && (check.stage !== 'done' || outdated())) startCheck(); else showCheck();

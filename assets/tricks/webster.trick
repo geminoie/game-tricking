@@ -1,0 +1,18 @@
+# Physics trick program
+id,webster
+title,Webster (One-Foot Front Flip)
+description,Single-foot front flip driven by a back-leg whip and forward block off the left foot
+approach,jog,0.85,flat
+
+phase,gather,until=time:0.13,contact=single_foot_left,stiffness=1.10,blend=0.07,pelvis_h=0.80
+  pose,bend=26.0,nod=12.0,l_arm=-38.0,r_arm=-38.0,l_elbow=22.0,r_elbow=22.0,l_thigh=30.0,r_thigh=-32.0,l_knee=40.0,r_knee=16.0
+
+phase,push,until=airborne_or:0.11,contact=single_foot_left,stiffness=1.25,blend=0.05,pelvis_h=0.94
+  push,up=4.20,fwd=2.20,side=0.00,flip=5.34,twist=0.00,roll=0.00,duration=0.085
+  pose,bend=18.0,l_arm=118.0,r_arm=118.0,l_elbow=16.0,r_elbow=16.0,l_thigh=-8.0,r_thigh=-35.0,l_knee=8.0,r_knee=12.0
+
+phase,tuck,until=time:0.38,contact=none,stiffness=1.40,blend=0.07
+  pose,bend=70.0,nod=32.0,l_arm=52.0,r_arm=52.0,l_elbow=116.0,r_elbow=116.0,l_thigh=112.0,r_thigh=112.0,l_knee=128.0,r_knee=128.0
+
+phase,open,until=grounded_or:0.65,contact=none,stiffness=1.05,blend=0.09
+  pose,bend=12.0,nod=8.0,l_arm=28.0,r_arm=28.0,l_arm_out=24.0,r_arm_out=24.0,l_elbow=22.0,r_elbow=22.0,l_thigh=16.0,r_thigh=16.0,l_knee=22.0,r_knee=22.0

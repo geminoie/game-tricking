@@ -1397,7 +1397,7 @@ function wire() {
     for (const m of s.moves) sets[m.name] = { edits: all[m.name] };
     adopt(s.saved);
     wire();
-    $('editor').hidden = false;
+    if ($('studio').hidden && $('check').hidden) $('editor').hidden = false;
     wireCheck();
     setMotion(location.hash.slice(1) || 'sprint');
     requestAnimationFrame(tick);

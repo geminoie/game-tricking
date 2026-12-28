@@ -27,6 +27,7 @@ pub mod shaders;
 pub mod steps;
 pub mod subconscious;
 pub mod touch_controls;
+pub mod trick_program;
 pub mod tricks;
 pub mod vault;
 pub mod wall_kick;

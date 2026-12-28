@@ -1,0 +1,18 @@
+# Physics trick program
+id,gainer_flash
+title,Gainer Flash (Running Backflip)
+description,Forward-traveling single-foot backflip with an explosive swing-leg kick through the apex
+approach,jog,0.85,flat
+
+phase,block,until=time:0.13,contact=single_foot_left,stiffness=1.12,blend=0.07,pelvis_h=0.80
+  pose,bend=14.0,l_arm=-36.0,r_arm=-36.0,l_elbow=24.0,r_elbow=24.0,l_thigh=30.0,r_thigh=-16.0,l_knee=40.0,r_knee=22.0
+
+phase,kick_push,until=airborne_or:0.11,contact=single_foot_left,stiffness=1.28,blend=0.05,pelvis_h=0.95
+  push,up=5.30,fwd=1.50,side=0.00,flip=-6.30,twist=0.00,roll=0.00,duration=0.085
+  pose,bend=-20.0,nod=-24.0,l_arm=145.0,r_arm=145.0,l_elbow=16.0,r_elbow=16.0,l_thigh=-10.0,r_thigh=92.0,l_knee=12.0,r_knee=14.0
+
+phase,flash,until=time:0.38,contact=none,stiffness=1.35,blend=0.07
+  pose,bend=56.0,nod=22.0,l_arm=62.0,r_arm=62.0,l_elbow=98.0,r_elbow=98.0,l_thigh=102.0,r_thigh=108.0,l_knee=112.0,r_knee=58.0
+
+phase,open,until=grounded_or:0.65,contact=none,stiffness=1.05,blend=0.09
+  pose,bend=10.0,nod=12.0,l_arm=26.0,r_arm=26.0,l_arm_out=26.0,r_arm_out=26.0,l_elbow=20.0,r_elbow=20.0,l_thigh=16.0,r_thigh=16.0,l_knee=22.0,r_knee=22.0

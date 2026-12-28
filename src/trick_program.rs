@@ -1,0 +1,1632 @@
+//! Data-driven physics trick programs: phase-based motor programs authored as portable `.trick`
+//! files (`assets/tricks/*.trick`) and executed directly inside the real Rapier 3D ragdoll.
+//!
+//! Unlike keyframe animations that override physics, a [`TrickProgram`] is a sequence of
+//! event-gated physical phases (`gather -> push -> tuck -> open -> land`):
+//! - Joint poses drive the same anatomically clamped PD motors as the rest of the game.
+//! - Contact pins (planted foot, palm anchor, wall foot) and takeoff impulses are **strictly
+//!   physics-honest**: an impulse only fires when the phase declares a real surface contact AND
+//!   that limb is physically touching a surface, and all speeds/spins are clamped to human limits.
+//! - Midair phases (`contact = none`) can never inject external forces or torques; rotation comes
+//!   purely from conserved angular momentum and real moment-of-inertia changes (tucking/opening).
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use bevy::math::Vec3;
+use rapier3d::prelude::*;
+
+use crate::falling::FallPhase;
+use crate::get_up::BonePose;
+use crate::physics::{BodyPart, LimbInput, ParkourWorld, PhysicsTelemetry, TakeoffDrive};
+use crate::subconscious::{clamp_limit, AnatomicalJointLimits, CoordinatedPoseTargets};
+
+/// Approach gait before the trick program begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApproachKind {
+    Stand,
+    Walk,
+    #[default]
+    Jog,
+    Sprint,
+}
+
+impl ApproachKind {
+    pub const ALL: &'static [Self] = &[Self::Stand, Self::Walk, Self::Jog, Self::Sprint];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stand => "stand",
+            Self::Walk => "walk",
+            Self::Jog => "jog",
+            Self::Sprint => "sprint",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.name() == s)
+    }
+
+    /// Forward move magnitude fed to `LimbInput::move_dir[1]` during the approach.
+    pub fn move_input(self) -> f32 {
+        match self {
+            Self::Stand => 0.0,
+            Self::Walk => 0.30,
+            Self::Jog => 0.62,
+            Self::Sprint => 1.0,
+        }
+    }
+}
+
+/// Optional arena prop placed ahead of the athlete for testing obstacle/wall tricks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArenaKind {
+    #[default]
+    Flat,
+    Wall,
+    Crate,
+}
+
+impl ArenaKind {
+    pub const ALL: &'static [Self] = &[Self::Flat, Self::Wall, Self::Crate];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Wall => "wall",
+            Self::Crate => "crate",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.name() == s)
+    }
+}
+
+/// Approach configuration preceding phase 0 of a trick program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ApproachSpec {
+    pub kind: ApproachKind,
+    /// Seconds of approach locomotion before phase 0 starts (`0.15..=2.5`).
+    pub duration: f32,
+    pub arena: ArenaKind,
+}
+
+impl Default for ApproachSpec {
+    fn default() -> Self {
+        Self {
+            kind: ApproachKind::Jog,
+            duration: 0.85,
+            arena: ArenaKind::Flat,
+        }
+    }
+}
+
+/// Physical surface contact required/pinned during a trick phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContactMode {
+    /// Free flight: zero external push or anchor forces allowed.
+    #[default]
+    None,
+    BothFeet,
+    SingleFootLeft,
+    SingleFootRight,
+    BothHands,
+    LeftHand,
+    RightHand,
+    WallFoot,
+}
+
+impl ContactMode {
+    pub const ALL: &'static [Self] = &[
+        Self::None,
+        Self::BothFeet,
+        Self::SingleFootLeft,
+        Self::SingleFootRight,
+        Self::BothHands,
+        Self::LeftHand,
+        Self::RightHand,
+        Self::WallFoot,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::BothFeet => "both_feet",
+            Self::SingleFootLeft => "single_foot_left",
+            Self::SingleFootRight => "single_foot_right",
+            Self::BothHands => "both_hands",
+            Self::LeftHand => "left_hand",
+            Self::RightHand => "right_hand",
+            Self::WallFoot => "wall_foot",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Air (no contact)",
+            Self::BothFeet => "Both feet",
+            Self::SingleFootLeft => "Left foot",
+            Self::SingleFootRight => "Right foot",
+            Self::BothHands => "Both hands",
+            Self::LeftHand => "Left hand",
+            Self::RightHand => "Right hand",
+            Self::WallFoot => "Wall foot",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|c| c.name() == s)
+    }
+
+    pub fn allows_push(self) -> bool {
+        self != Self::None
+    }
+}
+
+/// Event-driven exit condition for a trick phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PhaseExit {
+    Time(f32),
+    AirborneOr(f32),
+    GroundedOr(f32),
+    HandDownOr(f32),
+    InvertedOr(f32),
+    UprightOr(f32),
+    ApexOr(f32),
+    HeightBelow { height: f32, max_time: f32 },
+}
+
+impl Default for PhaseExit {
+    fn default() -> Self {
+        Self::Time(0.25)
+    }
+}
+
+impl PhaseExit {
+    pub fn kind_name(self) -> &'static str {
+        match self {
+            Self::Time(_) => "time",
+            Self::AirborneOr(_) => "airborne_or",
+            Self::GroundedOr(_) => "grounded_or",
+            Self::HandDownOr(_) => "hand_down_or",
+            Self::InvertedOr(_) => "inverted_or",
+            Self::UprightOr(_) => "upright_or",
+            Self::ApexOr(_) => "apex_or",
+            Self::HeightBelow { .. } => "height_below",
+        }
+    }
+
+    pub fn max_time(self) -> f32 {
+        match self {
+            Self::Time(t)
+            | Self::AirborneOr(t)
+            | Self::GroundedOr(t)
+            | Self::HandDownOr(t)
+            | Self::InvertedOr(t)
+            | Self::UprightOr(t)
+            | Self::ApexOr(t)
+            | Self::HeightBelow { max_time: t, .. } => t,
+        }
+    }
+
+    pub fn format_token(self) -> String {
+        match self {
+            Self::HeightBelow { height, max_time } => {
+                format!("height_below:{:.2}:{:.2}", height, max_time)
+            }
+            _ => format!("{}:{:.2}", self.kind_name(), self.max_time()),
+        }
+    }
+
+    pub fn parse_token(s: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = s.split(':').collect();
+        let num = |idx: usize, lo: f32, hi: f32| -> Result<f32, String> {
+            let v: f32 = parts
+                .get(idx)
+                .ok_or_else(|| format!("missing number in exit '{s}'"))?
+                .parse()
+                .map_err(|_| format!("bad number in exit '{s}'"))?;
+            if !v.is_finite() || v < lo || v > hi {
+                return Err(format!("exit value {v} out of range [{lo}, {hi}]"));
+            }
+            Ok(v)
+        };
+        match parts.first().copied().unwrap_or_default() {
+            "time" => Ok(Self::Time(num(1, 0.02, 2.5)?)),
+            "airborne_or" => Ok(Self::AirborneOr(num(1, 0.03, 2.0)?)),
+            "grounded_or" => Ok(Self::GroundedOr(num(1, 0.05, 2.5)?)),
+            "hand_down_or" => Ok(Self::HandDownOr(num(1, 0.05, 2.0)?)),
+            "inverted_or" => Ok(Self::InvertedOr(num(1, 0.05, 2.0)?)),
+            "upright_or" => Ok(Self::UprightOr(num(1, 0.05, 2.5)?)),
+            "apex_or" => Ok(Self::ApexOr(num(1, 0.05, 2.0)?)),
+            "height_below" => Ok(Self::HeightBelow {
+                height: num(1, 0.10, 3.0)?,
+                max_time: num(2, 0.05, 2.5)?,
+            }),
+            other => Err(format!("unknown phase exit '{other}'")),
+        }
+    }
+
+    pub fn is_met(self, elapsed: f32, telem: &PhysicsTelemetry) -> bool {
+        if elapsed >= self.max_time() {
+            return true;
+        }
+        match self {
+            Self::Time(_) => false,
+            Self::AirborneOr(_) => {
+                elapsed >= 0.02 && !telem.feet_grounded && !telem.hands_grounded
+            }
+            Self::GroundedOr(_) => elapsed >= 0.05 && telem.feet_grounded,
+            Self::HandDownOr(_) => elapsed >= 0.03 && telem.hands_grounded,
+            Self::InvertedOr(_) => elapsed >= 0.03 && telem.torso_up_dot < -0.35,
+            Self::UprightOr(_) => {
+                elapsed >= 0.10 && telem.torso_up_dot > 0.55 && telem.pelvis_vel[1] <= 0.6
+            }
+            Self::ApexOr(_) => {
+                elapsed >= 0.04
+                    && !telem.feet_grounded
+                    && !telem.hands_grounded
+                    && telem.pelvis_vel[1] <= 0.0
+            }
+            Self::HeightBelow { height, .. } => {
+                elapsed >= 0.06
+                    && telem.pelvis_vel[1] < 0.0
+                    && telem.height_above_ground <= height
+            }
+        }
+    }
+}
+
+/// Human-capped contact takeoff impulse applied only while the phase's contact is touching a surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PushSpec {
+    /// Target upward takeoff velocity (m/s), clamped to `[-2.0, 6.4]`.
+    pub up: f32,
+    /// Target forward velocity along facing heading (m/s), clamped to `[-4.0, 6.2]`.
+    pub fwd: f32,
+    /// Target lateral velocity to the right of facing heading (m/s), clamped to `[-4.5, 4.5]`.
+    pub side: f32,
+    /// Target pitch flip angular velocity (rad/s; `+` forward flip, `-` backflip), `[-10.5, 10.5]`.
+    pub flip: f32,
+    /// Target vertical twist angular velocity (rad/s; `+` left / CCW), `[-9.5, 9.5]`.
+    pub twist: f32,
+    /// Target cartwheel / aerial roll angular velocity (rad/s; `+` over right), `[-10.5, 10.5]`.
+    pub roll: f32,
+    /// Contact drive window duration (s), clamped to `[0.03, 0.14]`.
+    pub duration: f32,
+}
+
+impl Default for PushSpec {
+    fn default() -> Self {
+        Self {
+            up: 4.8,
+            fwd: 1.8,
+            side: 0.0,
+            flip: 0.0,
+            twist: 0.0,
+            roll: 0.0,
+            duration: 0.08,
+        }
+    }
+}
+
+impl PushSpec {
+    pub fn clamped(self) -> Self {
+        Self {
+            up: self.up.clamp(-2.0, 6.4),
+            fwd: self.fwd.clamp(-4.0, 6.2),
+            side: self.side.clamp(-4.5, 4.5),
+            flip: self.flip.clamp(-10.5, 10.5),
+            twist: self.twist.clamp(-9.5, 9.5),
+            roll: self.roll.clamp(-10.5, 10.5),
+            duration: self.duration.clamp(0.03, 0.14),
+        }
+    }
+}
+
+/// All 21 anatomical joint degrees of freedom controllable in each trick phase (in degrees).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum ProgramJoint {
+    Bend = 0,
+    SideLean,
+    Twist,
+    Nod,
+    Look,
+    LeftArm,
+    RightArm,
+    LeftArmOut,
+    RightArmOut,
+    LeftArmRoll,
+    RightArmRoll,
+    LeftElbow,
+    RightElbow,
+    LeftThigh,
+    RightThigh,
+    LeftThighOut,
+    RightThighOut,
+    LeftThighRoll,
+    RightThighRoll,
+    LeftKnee,
+    RightKnee,
+}
+
+pub const PROGRAM_JOINTS: usize = 21;
+
+impl ProgramJoint {
+    pub const ALL: [Self; PROGRAM_JOINTS] = [
+        Self::Bend,
+        Self::SideLean,
+        Self::Twist,
+        Self::Nod,
+        Self::Look,
+        Self::LeftArm,
+        Self::RightArm,
+        Self::LeftArmOut,
+        Self::RightArmOut,
+        Self::LeftArmRoll,
+        Self::RightArmRoll,
+        Self::LeftElbow,
+        Self::RightElbow,
+        Self::LeftThigh,
+        Self::RightThigh,
+        Self::LeftThighOut,
+        Self::RightThighOut,
+        Self::LeftThighRoll,
+        Self::RightThighRoll,
+        Self::LeftKnee,
+        Self::RightKnee,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bend => "bend",
+            Self::SideLean => "side_lean",
+            Self::Twist => "twist",
+            Self::Nod => "nod",
+            Self::Look => "look",
+            Self::LeftArm => "l_arm",
+            Self::RightArm => "r_arm",
+            Self::LeftArmOut => "l_arm_out",
+            Self::RightArmOut => "r_arm_out",
+            Self::LeftArmRoll => "l_arm_roll",
+            Self::RightArmRoll => "r_arm_roll",
+            Self::LeftElbow => "l_elbow",
+            Self::RightElbow => "r_elbow",
+            Self::LeftThigh => "l_thigh",
+            Self::RightThigh => "r_thigh",
+            Self::LeftThighOut => "l_thigh_out",
+            Self::RightThighOut => "r_thigh_out",
+            Self::LeftThighRoll => "l_thigh_roll",
+            Self::RightThighRoll => "r_thigh_roll",
+            Self::LeftKnee => "l_knee",
+            Self::RightKnee => "r_knee",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bend => "Back bend",
+            Self::SideLean => "Side lean",
+            Self::Twist => "Chest turn",
+            Self::Nod => "Head nod",
+            Self::Look => "Head turn",
+            Self::LeftArm => "Left arm forward/up",
+            Self::RightArm => "Right arm forward/up",
+            Self::LeftArmOut => "Left arm outward",
+            Self::RightArmOut => "Right arm outward",
+            Self::LeftArmRoll => "Left arm axial roll",
+            Self::RightArmRoll => "Right arm axial roll",
+            Self::LeftElbow => "Left elbow bend",
+            Self::RightElbow => "Right elbow bend",
+            Self::LeftThigh => "Left thigh forward/up",
+            Self::RightThigh => "Right thigh forward/up",
+            Self::LeftThighOut => "Left thigh split",
+            Self::RightThighOut => "Right thigh split",
+            Self::LeftThighRoll => "Left thigh axial roll",
+            Self::RightThighRoll => "Right thigh axial roll",
+            Self::LeftKnee => "Left knee bend",
+            Self::RightKnee => "Right knee bend",
+        }
+    }
+
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::Bend | Self::SideLean | Self::Twist | Self::Nod | Self::Look => "Core & Head",
+            Self::LeftArm
+            | Self::RightArm
+            | Self::LeftArmOut
+            | Self::RightArmOut
+            | Self::LeftArmRoll
+            | Self::RightArmRoll
+            | Self::LeftElbow
+            | Self::RightElbow => "Arms",
+            _ => "Legs",
+        }
+    }
+
+    /// Anatomical `[min_deg, max_deg]` bounds matching [`AnatomicalJointLimits`].
+    pub fn range(self) -> [f32; 2] {
+        match self {
+            Self::Bend => [-35.0, 72.0],
+            Self::SideLean => [-35.0, 35.0],
+            Self::Twist => [-45.0, 45.0],
+            Self::Nod => [-42.0, 38.0],
+            Self::Look => [-68.0, 68.0],
+            Self::LeftArm | Self::RightArm => [-50.0, 165.0],
+            Self::LeftArmOut | Self::RightArmOut => [-35.0, 150.0],
+            Self::LeftArmRoll | Self::RightArmRoll => [-60.0, 60.0],
+            Self::LeftElbow | Self::RightElbow => [0.0, 135.0],
+            Self::LeftThigh | Self::RightThigh => [-35.0, 120.0],
+            Self::LeftThighOut | Self::RightThighOut => [-18.0, 60.0],
+            Self::LeftThighRoll | Self::RightThighRoll => [-35.0, 35.0],
+            Self::LeftKnee | Self::RightKnee => [0.0, 138.0],
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|j| j.name() == s)
+    }
+}
+
+/// One event-gated phase of a [`TrickProgram`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrickPhase {
+    pub name: String,
+    pub exit: PhaseExit,
+    pub contact: ContactMode,
+    /// Motor stiffness multiplier (`0.4..=1.8`, default `1.0`).
+    pub stiffness: f32,
+    /// Optional target pelvis height above floor when feet are grounded (`0.42..=1.02` m).
+    pub pelvis_height: Option<f32>,
+    /// Smooth blend time from the previous phase's pose (s, `0.02..=0.35`).
+    pub blend: f32,
+    /// Optional contact takeoff impulse (only fires when `contact` is physically touching!).
+    pub push: Option<PushSpec>,
+    /// Target joint angles (degrees) for all [`PROGRAM_JOINTS`] DOFs.
+    pub pose: [f32; PROGRAM_JOINTS],
+}
+
+impl Default for TrickPhase {
+    fn default() -> Self {
+        let mut pose = [0.0; PROGRAM_JOINTS];
+        pose[ProgramJoint::LeftElbow as usize] = 18.0;
+        pose[ProgramJoint::RightElbow as usize] = 18.0;
+        pose[ProgramJoint::LeftKnee as usize] = 12.0;
+        pose[ProgramJoint::RightKnee as usize] = 12.0;
+        Self {
+            name: "phase".into(),
+            exit: PhaseExit::Time(0.25),
+            contact: ContactMode::None,
+            stiffness: 1.0,
+            pelvis_height: None,
+            blend: 0.08,
+            push: None,
+            pose,
+        }
+    }
+}
+
+impl TrickPhase {
+    /// Converts this phase's pose array (degrees) into anatomically clamped radians.
+    pub fn to_pose_targets(
+        &self,
+        base: &CoordinatedPoseTargets,
+        limits: &AnatomicalJointLimits,
+    ) -> CoordinatedPoseTargets {
+        let d = |j: ProgramJoint| self.pose[j as usize].to_radians();
+        let mut out = *base;
+        out.spine = [
+            clamp_limit(-d(ProgramJoint::Bend), limits.spine_x),
+            clamp_limit(d(ProgramJoint::Twist), limits.spine_y),
+            clamp_limit(-d(ProgramJoint::SideLean), limits.spine_z),
+        ];
+        out.neck = [
+            clamp_limit(-d(ProgramJoint::Nod), limits.neck_x),
+            clamp_limit(d(ProgramJoint::Look), limits.neck_y),
+            0.0,
+        ];
+        out.l_shoulder = [
+            clamp_limit(d(ProgramJoint::LeftArm), limits.l_shoulder_x),
+            clamp_limit(d(ProgramJoint::LeftArmRoll), limits.l_shoulder_y),
+            clamp_limit(-d(ProgramJoint::LeftArmOut), limits.l_shoulder_z),
+        ];
+        out.r_shoulder = [
+            clamp_limit(d(ProgramJoint::RightArm), limits.r_shoulder_x),
+            clamp_limit(d(ProgramJoint::RightArmRoll), limits.r_shoulder_y),
+            clamp_limit(d(ProgramJoint::RightArmOut), limits.r_shoulder_z),
+        ];
+        out.l_elbow_x = clamp_limit(d(ProgramJoint::LeftElbow), limits.elbow_x);
+        out.r_elbow_x = clamp_limit(d(ProgramJoint::RightElbow), limits.elbow_x);
+        out.l_hip = [
+            clamp_limit(d(ProgramJoint::LeftThigh), limits.l_hip_x),
+            clamp_limit(d(ProgramJoint::LeftThighRoll), limits.l_hip_y),
+            clamp_limit(-d(ProgramJoint::LeftThighOut), limits.l_hip_z),
+        ];
+        out.r_hip = [
+            clamp_limit(d(ProgramJoint::RightThigh), limits.r_hip_x),
+            clamp_limit(d(ProgramJoint::RightThighRoll), limits.r_hip_y),
+            clamp_limit(d(ProgramJoint::RightThighOut), limits.r_hip_z),
+        ];
+        out.l_knee_x = clamp_limit(-d(ProgramJoint::LeftKnee), limits.knee_x);
+        out.r_knee_x = clamp_limit(-d(ProgramJoint::RightKnee), limits.knee_x);
+        if let Some(h) = self.pelvis_height {
+            out.target_pelvis_height = h.clamp(0.42, 1.02);
+        }
+        out.head_vestibular_strength = 0.0;
+        out
+    }
+}
+
+/// A complete, self-contained, data-driven physics trick program.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrickProgram {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub approach: ApproachSpec,
+    pub phases: Vec<TrickPhase>,
+}
+
+/// Validates a trick id for safe filenames (`[a-z0-9_-]+`, 1..=48 chars).
+pub fn is_valid_trick_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+impl TrickProgram {
+    /// Minimal valid starter template for creating a new custom trick in the editor.
+    pub fn blank(id: impl Into<String>, title: impl Into<String>) -> Self {
+        let mut gather = TrickPhase {
+            name: "gather".into(),
+            exit: PhaseExit::Time(0.14),
+            contact: ContactMode::BothFeet,
+            stiffness: 1.1,
+            pelvis_height: Some(0.76),
+            blend: 0.08,
+            push: None,
+            ..Default::default()
+        };
+        gather.pose[ProgramJoint::Bend as usize] = 28.0;
+        gather.pose[ProgramJoint::LeftThigh as usize] = 40.0;
+        gather.pose[ProgramJoint::RightThigh as usize] = 40.0;
+        gather.pose[ProgramJoint::LeftKnee as usize] = 62.0;
+        gather.pose[ProgramJoint::RightKnee as usize] = 62.0;
+        gather.pose[ProgramJoint::LeftArm as usize] = -35.0;
+        gather.pose[ProgramJoint::RightArm as usize] = -35.0;
+
+        let mut push = TrickPhase {
+            name: "push".into(),
+            exit: PhaseExit::AirborneOr(0.11),
+            contact: ContactMode::BothFeet,
+            stiffness: 1.25,
+            pelvis_height: Some(0.94),
+            blend: 0.05,
+            push: Some(PushSpec {
+                up: 4.55,
+                fwd: 1.8,
+                side: 0.0,
+                flip: 5.20,
+                twist: 0.0,
+                roll: 0.0,
+                duration: 0.085,
+            }),
+            ..Default::default()
+        };
+        push.pose[ProgramJoint::LeftArm as usize] = 115.0;
+        push.pose[ProgramJoint::RightArm as usize] = 115.0;
+        push.pose[ProgramJoint::LeftElbow as usize] = 12.0;
+        push.pose[ProgramJoint::RightElbow as usize] = 12.0;
+
+        let mut tuck = TrickPhase {
+            name: "tuck".into(),
+            exit: PhaseExit::Time(0.36),
+            contact: ContactMode::None,
+            stiffness: 1.35,
+            pelvis_height: None,
+            blend: 0.07,
+            push: None,
+            ..Default::default()
+        };
+        tuck.pose[ProgramJoint::Bend as usize] = 68.0;
+        tuck.pose[ProgramJoint::Nod as usize] = 30.0;
+        tuck.pose[ProgramJoint::LeftThigh as usize] = 108.0;
+        tuck.pose[ProgramJoint::RightThigh as usize] = 108.0;
+        tuck.pose[ProgramJoint::LeftKnee as usize] = 124.0;
+        tuck.pose[ProgramJoint::RightKnee as usize] = 124.0;
+        tuck.pose[ProgramJoint::LeftArm as usize] = 52.0;
+        tuck.pose[ProgramJoint::RightArm as usize] = 52.0;
+        tuck.pose[ProgramJoint::LeftElbow as usize] = 110.0;
+        tuck.pose[ProgramJoint::RightElbow as usize] = 110.0;
+
+        let mut open = TrickPhase {
+            name: "open".into(),
+            exit: PhaseExit::GroundedOr(0.55),
+            contact: ContactMode::None,
+            stiffness: 1.05,
+            pelvis_height: None,
+            blend: 0.10,
+            push: None,
+            ..Default::default()
+        };
+        open.pose[ProgramJoint::Bend as usize] = 10.0;
+        open.pose[ProgramJoint::LeftThigh as usize] = 12.0;
+        open.pose[ProgramJoint::RightThigh as usize] = 12.0;
+        open.pose[ProgramJoint::LeftKnee as usize] = 18.0;
+        open.pose[ProgramJoint::RightKnee as usize] = 18.0;
+        open.pose[ProgramJoint::LeftArm as usize] = 28.0;
+        open.pose[ProgramJoint::RightArm as usize] = 28.0;
+        open.pose[ProgramJoint::LeftArmOut as usize] = 22.0;
+        open.pose[ProgramJoint::RightArmOut as usize] = 22.0;
+
+        Self {
+            id: id.into(),
+            title: title.into(),
+            description: "Custom physics trick program".into(),
+            approach: ApproachSpec::default(),
+            phases: vec![gather, push, tuck, open],
+        }
+    }
+
+    /// Parses a `.trick` text file with strict validation.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut id = String::new();
+        let mut title = String::new();
+        let mut description = String::new();
+        let mut approach = ApproachSpec::default();
+        let mut phases: Vec<TrickPhase> = Vec::new();
+
+        for (line_idx, raw) in text.lines().enumerate() {
+            let line_no = line_idx + 1;
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (tag, rest) = line
+                .split_once(',')
+                .ok_or_else(|| format!("line {line_no}: expected 'tag,value...'"))?;
+            let tag = tag.trim();
+            match tag {
+                "id" => {
+                    let v = rest.trim();
+                    if !is_valid_trick_id(v) {
+                        return Err(format!(
+                            "line {line_no}: invalid trick id '{v}' (use lowercase a-z, 0-9, _, -)"
+                        ));
+                    }
+                    id = v.to_string();
+                }
+                "title" => {
+                    title = rest.trim().to_string();
+                }
+                "description" => {
+                    description = rest.trim().to_string();
+                }
+                "approach" => {
+                    let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+                    let kind = parts
+                        .first()
+                        .and_then(|s| ApproachKind::from_name(s))
+                        .ok_or_else(|| format!("line {line_no}: unknown approach kind"))?;
+                    let duration: f32 = parts
+                        .get(1)
+                        .ok_or_else(|| format!("line {line_no}: missing approach duration"))?
+                        .parse()
+                        .map_err(|_| format!("line {line_no}: bad approach duration"))?;
+                    if !duration.is_finite() || !(0.10..=3.0).contains(&duration) {
+                        return Err(format!(
+                            "line {line_no}: approach duration must be in [0.10, 3.0]"
+                        ));
+                    }
+                    let arena = match parts.get(2) {
+                        Some(s) if !s.is_empty() => ArenaKind::from_name(s)
+                            .ok_or_else(|| format!("line {line_no}: unknown arena '{s}'"))?,
+                        _ => ArenaKind::Flat,
+                    };
+                    approach = ApproachSpec {
+                        kind,
+                        duration,
+                        arena,
+                    };
+                }
+                "phase" => {
+                    let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+                    let name = parts
+                        .first()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("line {line_no}: phase requires a name"))?
+                        .to_string();
+                    let mut phase = TrickPhase {
+                        name,
+                        ..Default::default()
+                    };
+                    // Reset default elbow/knee bends so unspecified joints default cleanly to 0
+                    // unless overridden on the pose line.
+                    phase.pose = [0.0; PROGRAM_JOINTS];
+                    for kv in parts.iter().skip(1) {
+                        if kv.is_empty() {
+                            continue;
+                        }
+                        let (k, v) = kv
+                            .split_once('=')
+                            .ok_or_else(|| format!("line {line_no}: expected key=value, got '{kv}'"))?;
+                        match k.trim() {
+                            "until" => {
+                                phase.exit = PhaseExit::parse_token(v.trim())
+                                    .map_err(|e| format!("line {line_no}: {e}"))?;
+                            }
+                            "contact" => {
+                                phase.contact = ContactMode::from_name(v.trim()).ok_or_else(|| {
+                                    format!("line {line_no}: unknown contact '{}'", v.trim())
+                                })?;
+                            }
+                            "stiffness" => {
+                                let x: f32 = v
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| format!("line {line_no}: bad stiffness"))?;
+                                phase.stiffness = x.clamp(0.4, 1.8);
+                            }
+                            "pelvis_h" => {
+                                let x: f32 = v
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| format!("line {line_no}: bad pelvis_h"))?;
+                                phase.pelvis_height = Some(x.clamp(0.42, 1.02));
+                            }
+                            "blend" => {
+                                let x: f32 = v
+                                    .trim()
+                                    .parse()
+                                    .map_err(|_| format!("line {line_no}: bad blend"))?;
+                                phase.blend = x.clamp(0.02, 0.35);
+                            }
+                            other => {
+                                return Err(format!("line {line_no}: unknown phase option '{other}'"));
+                            }
+                        }
+                    }
+                    phases.push(phase);
+                }
+                "push" => {
+                    let phase = phases
+                        .last_mut()
+                        .ok_or_else(|| format!("line {line_no}: 'push' must follow a 'phase'"))?;
+                    let mut p = PushSpec::default();
+                    for kv in rest.split(',').map(str::trim) {
+                        if kv.is_empty() {
+                            continue;
+                        }
+                        let (k, v) = kv
+                            .split_once('=')
+                            .ok_or_else(|| format!("line {line_no}: expected key=value, got '{kv}'"))?;
+                        let val: f32 = v
+                            .trim()
+                            .parse()
+                            .map_err(|_| format!("line {line_no}: bad float for '{k}'"))?;
+                        if !val.is_finite() {
+                            return Err(format!("line {line_no}: non-finite push value"));
+                        }
+                        match k.trim() {
+                            "up" => p.up = val,
+                            "fwd" => p.fwd = val,
+                            "side" => p.side = val,
+                            "flip" => p.flip = val,
+                            "twist" => p.twist = val,
+                            "roll" => p.roll = val,
+                            "duration" => p.duration = val,
+                            other => {
+                                return Err(format!("line {line_no}: unknown push key '{other}'"));
+                            }
+                        }
+                    }
+                    phase.push = Some(p.clamped());
+                }
+                "pose" => {
+                    let phase = phases
+                        .last_mut()
+                        .ok_or_else(|| format!("line {line_no}: 'pose' must follow a 'phase'"))?;
+                    for kv in rest.split(',').map(str::trim) {
+                        if kv.is_empty() {
+                            continue;
+                        }
+                        let (k, v) = kv
+                            .split_once('=')
+                            .ok_or_else(|| format!("line {line_no}: expected key=value, got '{kv}'"))?;
+                        let joint = ProgramJoint::from_name(k.trim()).ok_or_else(|| {
+                            format!("line {line_no}: unknown joint '{}'", k.trim())
+                        })?;
+                        let deg: f32 = v
+                            .trim()
+                            .parse()
+                            .map_err(|_| format!("line {line_no}: bad angle for '{}'", k.trim()))?;
+                        if !deg.is_finite() {
+                            return Err(format!("line {line_no}: non-finite angle"));
+                        }
+                        let [lo, hi] = joint.range();
+                        phase.pose[joint as usize] = deg.clamp(lo, hi);
+                    }
+                }
+                other => return Err(format!("line {line_no}: unknown record '{other}'")),
+            }
+        }
+
+        if id.is_empty() {
+            return Err("missing 'id,<trick_id>' header".into());
+        }
+        if title.is_empty() {
+            title = id.clone();
+        }
+        if phases.is_empty() {
+            return Err("trick program must have at least one phase".into());
+        }
+        if phases.len() > 16 {
+            return Err("trick program supports at most 16 phases".into());
+        }
+
+        Ok(Self {
+            id,
+            title,
+            description,
+            approach,
+            phases,
+        })
+    }
+
+    /// Serializes this trick program into its canonical `.trick` text representation.
+    pub fn to_text(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(s, "# Physics trick program");
+        let _ = writeln!(s, "id,{}", self.id);
+        let _ = writeln!(s, "title,{}", self.title.replace('\n', " "));
+        if !self.description.is_empty() {
+            let _ = writeln!(s, "description,{}", self.description.replace('\n', " "));
+        }
+        let _ = writeln!(
+            s,
+            "approach,{},{:.2},{}",
+            self.approach.kind.name(),
+            self.approach.duration,
+            self.approach.arena.name()
+        );
+        for ph in &self.phases {
+            let _ = write!(
+                s,
+                "\nphase,{},until={},contact={},stiffness={:.2},blend={:.2}",
+                ph.name.replace([',', '\n'], " "),
+                ph.exit.format_token(),
+                ph.contact.name(),
+                ph.stiffness.clamp(0.4, 1.8),
+                ph.blend.clamp(0.02, 0.35),
+            );
+            if let Some(h) = ph.pelvis_height {
+                let _ = write!(s, ",pelvis_h={:.2}", h.clamp(0.42, 1.02));
+            }
+            s.push('\n');
+            if let Some(push) = ph.push {
+                let p = push.clamped();
+                let _ = writeln!(
+                    s,
+                    "  push,up={:.2},fwd={:.2},side={:.2},flip={:.2},twist={:.2},roll={:.2},duration={:.3}",
+                    p.up, p.fwd, p.side, p.flip, p.twist, p.roll, p.duration
+                );
+            }
+            let non_zero: Vec<String> = ProgramJoint::ALL
+                .iter()
+                .filter_map(|&j| {
+                    let v = ph.pose[j as usize];
+                    if v.abs() > 0.05 {
+                        Some(format!("{}={:.1}", j.name(), v))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !non_zero.is_empty() {
+                let _ = writeln!(s, "  pose,{}", non_zero.join(","));
+            }
+        }
+        s
+    }
+
+    /// Loads all `*.trick` files from a directory, sorted by id.
+    pub fn load_dir(dir: &Path) -> Result<Vec<Self>, String> {
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("trick") {
+                continue;
+            }
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let prog = Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            out.push(prog);
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+}
+
+/// Live runtime executor for a [`TrickProgram`] embedded on [`ParkourWorld`].
+#[derive(Debug, Clone, Default)]
+pub struct TrickProgramRunner {
+    program: Option<TrickProgram>,
+    phase_idx: usize,
+    phase_elapsed: f32,
+    total_elapsed: f32,
+    push_fired: bool,
+    /// Counts pushes that were skipped because `contact == None` or the required limb wasn't grounded.
+    pub push_blocked_count: usize,
+    /// World-space hand anchors `[left, right]` held while a hand-contact phase is active.
+    hand_anchor: [Option<[f32; 3]>; 2],
+    /// Pose targets snapshot from the moment the current phase started, for smooth blending.
+    prev_phase_pose: Option<CoordinatedPoseTargets>,
+    /// Launch frame world-space direction for visualization `[px, py, pz, vx, vy, vz]`.
+    pub last_launch_ray: Option<[f32; 6]>,
+}
+
+impl TrickProgramRunner {
+    pub fn start(&mut self, program: TrickProgram) {
+        self.program = Some(program);
+        self.phase_idx = 0;
+        self.phase_elapsed = 0.0;
+        self.total_elapsed = 0.0;
+        self.push_fired = false;
+        self.push_blocked_count = 0;
+        self.hand_anchor = [None; 2];
+        self.prev_phase_pose = None;
+        self.last_launch_ray = None;
+    }
+
+    pub fn stop(&mut self) {
+        self.program = None;
+        self.hand_anchor = [None; 2];
+        self.prev_phase_pose = None;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.program.is_some()
+    }
+
+    pub fn current_phase(&self) -> Option<&TrickPhase> {
+        self.program.as_ref()?.phases.get(self.phase_idx)
+    }
+
+    pub fn current_phase_idx(&self) -> Option<usize> {
+        self.program.as_ref().map(|_| self.phase_idx)
+    }
+
+    pub fn current_phase_name(&self) -> Option<&str> {
+        self.current_phase().map(|p| p.name.as_str())
+    }
+
+    pub fn stiffness_scale(&self) -> f32 {
+        self.current_phase().map_or(1.0, |p| p.stiffness)
+    }
+
+    /// Computes smoothly blended anatomical pose targets for the active phase.
+    pub fn apply_pose(
+        &mut self,
+        base: &mut CoordinatedPoseTargets,
+        limits: &AnatomicalJointLimits,
+    ) {
+        let (target, blend) = {
+            let Some(phase) = self.current_phase() else {
+                return;
+            };
+            (phase.to_pose_targets(base, limits), phase.blend.max(0.02))
+        };
+        let prev = *self.prev_phase_pose.get_or_insert(*base);
+        let u = (self.phase_elapsed / blend).clamp(0.0, 1.0);
+        let s = u * u * (3.0 - 2.0 * u);
+        let lerp = |a: f32, b: f32| a + (b - a) * s;
+        let lerp3 = |a: [f32; 3], b: [f32; 3]| [lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])];
+
+        base.spine = lerp3(prev.spine, target.spine);
+        base.neck = lerp3(prev.neck, target.neck);
+        base.l_shoulder = lerp3(prev.l_shoulder, target.l_shoulder);
+        base.r_shoulder = lerp3(prev.r_shoulder, target.r_shoulder);
+        base.l_elbow_x = lerp(prev.l_elbow_x, target.l_elbow_x);
+        base.r_elbow_x = lerp(prev.r_elbow_x, target.r_elbow_x);
+        base.l_hip = lerp3(prev.l_hip, target.l_hip);
+        base.r_hip = lerp3(prev.r_hip, target.r_hip);
+        base.l_knee_x = lerp(prev.l_knee_x, target.l_knee_x);
+        base.r_knee_x = lerp(prev.r_knee_x, target.r_knee_x);
+        base.target_pelvis_height = lerp(prev.target_pelvis_height, target.target_pelvis_height);
+        base.head_vestibular_strength = 0.0;
+    }
+
+    fn advance_phase(&mut self, current_pose: Option<CoordinatedPoseTargets>) {
+        self.phase_idx += 1;
+        self.phase_elapsed = 0.0;
+        self.push_fired = false;
+        self.hand_anchor = [None; 2];
+        self.prev_phase_pose = current_pose;
+        let done = self
+            .program
+            .as_ref()
+            .is_none_or(|p| self.phase_idx >= p.phases.len());
+        if done {
+            self.program = None;
+        }
+    }
+}
+
+impl ParkourWorld {
+    /// Steps the active data-driven [`TrickProgram`] inside the real physics substep.
+    ///
+    /// Strictly enforces physical contact honesty: push-off impulses and contact anchors ONLY
+    /// act when the phase declares a surface contact AND the corresponding limb actually touches
+    /// a surface. Midair phases (`ContactMode::None`) apply zero external forces.
+    pub(crate) fn step_trick_program(
+        &mut self,
+        dt: f32,
+        telem: &PhysicsTelemetry,
+        heading_fwd: Vector<Real>,
+        heading_right: Vector<Real>,
+    ) {
+        let Some(phase) = self.trick_program.current_phase().cloned() else {
+            return;
+        };
+
+        let support = self.foot_support();
+        let left_foot_touch = support.clearance[0] <= 0.12 || support.touching[0];
+        let right_foot_touch = support.clearance[1] <= 0.12 || support.touching[1];
+        let left_hand_clear =
+            self.distal_point(BodyPart::LeftForearm, vector![0.0, -0.17, 0.0]).y - telem.ground_y;
+        let right_hand_clear =
+            self.distal_point(BodyPart::RightForearm, vector![0.0, -0.17, 0.0]).y - telem.ground_y;
+        let left_hand_touch = left_hand_clear <= 0.16 || telem.hands_grounded;
+        let right_hand_touch = right_hand_clear <= 0.16 || telem.hands_grounded;
+
+        let contact_ok = match phase.contact {
+            ContactMode::None => false,
+            ContactMode::BothFeet => telem.feet_grounded || left_foot_touch || right_foot_touch,
+            ContactMode::SingleFootLeft => left_foot_touch || telem.feet_grounded,
+            ContactMode::SingleFootRight => right_foot_touch || telem.feet_grounded,
+            ContactMode::BothHands => left_hand_touch || right_hand_touch || telem.hands_grounded,
+            ContactMode::LeftHand => left_hand_touch,
+            ContactMode::RightHand => right_hand_touch,
+            ContactMode::WallFoot => telem.wall_contact,
+        };
+
+        // 1. Contact anchoring while physically touching a surface
+        match phase.contact {
+            ContactMode::SingleFootLeft | ContactMode::SingleFootRight => {
+                let idx = if phase.contact == ContactMode::SingleFootLeft {
+                    0
+                } else {
+                    1
+                };
+                if support.clearance[idx] <= 0.12 && self.takeoff_drive.remaining <= 0.0 {
+                    let part = if idx == 0 {
+                        BodyPart::LeftShin
+                    } else {
+                        BodyPart::RightShin
+                    };
+                    let sole = self.sole(idx);
+                    let sh = self.part_handle(part);
+                    let rb = &mut self.rigid_body_set[sh];
+                    let sv = rb.velocity_at_point(&Point::from(sole));
+                    let grip_f = vector![-sv.x * 780.0, 0.0, -sv.z * 780.0].cap_magnitude(950.0);
+                    rb.add_force_at_point(grip_f, Point::from(sole), true);
+                }
+            }
+            ContactMode::BothHands | ContactMode::LeftHand | ContactMode::RightHand => {
+                let pelvis_h = self.part_handle(BodyPart::Pelvis);
+                let torso_h = self.part_handle(BodyPart::Torso);
+                for (k, part) in [BodyPart::LeftForearm, BodyPart::RightForearm]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let want_k = match phase.contact {
+                        ContactMode::BothHands => true,
+                        ContactMode::LeftHand => k == 0,
+                        ContactMode::RightHand => k == 1,
+                        _ => false,
+                    };
+                    if !want_k || self.takeoff_drive.remaining > 0.0 {
+                        self.trick_program.hand_anchor[k] = None;
+                        continue;
+                    }
+                    let palm = self.distal_point(part, vector![0.0, -0.17, 0.0]);
+                    let gy = self.sample_surface_y(palm.x, palm.y + 0.35, palm.z, 2.0);
+                    let clear = palm.y - gy;
+                    if clear <= 0.14 {
+                        let a = *self.trick_program.hand_anchor[k]
+                            .get_or_insert([palm.x, gy, palm.z]);
+                        let fh = self.part_handle(part);
+                        let hv = self.rigid_body_set[fh].velocity_at_point(&Point::from(palm));
+                        let err = vector![a[0] - palm.x, 0.0, a[2] - palm.z];
+                        let farm_f = vector![
+                            err.x * 1350.0 - hv.x * 175.0,
+                            0.0,
+                            err.z * 1350.0 - hv.z * 175.0
+                        ]
+                        .cap_magnitude(1100.0);
+                        self.rigid_body_set[fh].add_force_at_point(farm_f, Point::from(palm), true);
+                        let core_f = vector![
+                            err.x * 2600.0 - hv.x * 340.0,
+                            0.0,
+                            err.z * 2600.0 - hv.z * 340.0
+                        ]
+                        .cap_magnitude(1500.0);
+                        self.rigid_body_set[torso_h].add_force(core_f * 0.55, true);
+                        self.rigid_body_set[pelvis_h].add_force(core_f * 0.45, true);
+                    } else {
+                        self.trick_program.hand_anchor[k] = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // 2. Physics-honest takeoff push (ONLY fires when contact != None AND limb touches surface!)
+        if let Some(push) = phase.push {
+            if !self.trick_program.push_fired {
+                if phase.contact.allows_push() && contact_ok {
+                    let p = push.clamped();
+                    // Right-handed heading frame:
+                    //   forward flip (+flip): around -heading_right
+                    //   twist (+twist left):  around +Y
+                    //   roll (+roll right):   around +heading_fwd
+                    let tv = heading_fwd * p.fwd + heading_right * p.side + Vector::y() * p.up;
+                    let tw = -heading_right * p.flip + Vector::y() * p.twist + heading_fwd * p.roll;
+                    let has_spin = tw.norm_squared() > 0.04;
+                    self.takeoff_drive = TakeoffDrive {
+                        remaining: p.duration,
+                        target_vel: [tv.x, tv.y, tv.z],
+                        target_angvel: [tw.x, tw.y, tw.z],
+                        drive_angvel: has_spin,
+                    };
+                    if has_spin || p.up > 2.0 {
+                        self.trick_flight = true;
+                    }
+                    let pelvis_h = self.part_handle(BodyPart::Pelvis);
+                    let pos = self.rigid_body_set[pelvis_h].position().translation.vector;
+                    self.trick_program.last_launch_ray =
+                        Some([pos.x, pos.y, pos.z, tv.x, tv.y, tv.z]);
+                    self.trick_program.push_fired = true;
+                } else if !phase.contact.allows_push() {
+                    // Author attached a push to a midair (`contact=none`) phase: refuse it honestly!
+                    self.trick_program.push_blocked_count += 1;
+                    self.trick_program.push_fired = true;
+                }
+            }
+        }
+
+        // 3. Advance phase clock & evaluate event-driven exit condition
+        self.trick_program.phase_elapsed += dt;
+        self.trick_program.total_elapsed += dt;
+        if phase.exit.is_met(self.trick_program.phase_elapsed, telem) {
+            // If a contact push was scheduled on a grounded phase but never touched the surface, note it.
+            if phase.push.is_some() && !self.trick_program.push_fired {
+                self.trick_program.push_blocked_count += 1;
+            }
+            let prev_pose = self.prev_pose;
+            self.trick_program.advance_phase(prev_pose);
+        }
+    }
+}
+
+/// Optional arena obstacle box drawn by the Motion Editor alongside the athlete.
+#[derive(Debug, Clone, Copy)]
+pub struct ArenaBlock {
+    pub at: Vec3,
+    pub half: Vec3,
+}
+
+/// One 60 fps recorded frame of a simulated [`TrickProgram`].
+#[derive(Debug, Clone)]
+pub struct TrickSimFrame {
+    pub pose: BonePose,
+    pub planted: [bool; 2],
+    pub air: bool,
+    pub phase_idx: Option<usize>,
+    pub phase_name: Option<String>,
+    pub pelvis_pos: [f32; 3],
+}
+
+/// Quantitative physics evaluation metrics for an authored [`TrickProgram`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrickMetrics {
+    pub apex_height: f32,
+    pub air_time: f32,
+    pub total_flip_deg: f32,
+    pub total_twist_deg: f32,
+    pub total_roll_deg: f32,
+    pub landed_on_feet: bool,
+    pub fell: bool,
+    pub hand_touched: bool,
+    pub min_head_clearance: f32,
+    pub final_torso_up: f32,
+    pub push_blocked_count: usize,
+    pub trick_start_s: f32,
+    pub trick_end_s: f32,
+}
+
+/// Complete output of simulating a [`TrickProgram`] headlessly in Rapier.
+#[derive(Debug, Clone)]
+pub struct TrickSimResult {
+    pub frames: Vec<TrickSimFrame>,
+    pub blocks: Vec<ArenaBlock>,
+    pub metrics: TrickMetrics,
+    pub launch_ray: Option<[f32; 6]>,
+}
+
+impl TrickProgram {
+    /// Runs this trick program end-to-end in a fresh headless [`ParkourWorld`] at 60 fps.
+    pub fn simulate(&self) -> TrickSimResult {
+        const FPS: f32 = 60.0;
+        const DT: f32 = 1.0 / FPS;
+
+        let mut world = ParkourWorld::new_runway_at(vector![0.0, 0.94, 0.0]);
+        let mut blocks = Vec::new();
+        match self.approach.arena {
+            ArenaKind::Flat => {}
+            ArenaKind::Wall => {
+                // Tall vertical wall 3.4 m ahead along -Z
+                let half = vector![3.0, 2.0, 0.25];
+                let pos = vector![0.0, 2.0, -3.65];
+                let c = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .translation(pos)
+                    .friction(1.1)
+                    .restitution(0.0)
+                    .collision_groups(InteractionGroups::new(Group::GROUP_2, Group::ALL))
+                    .build();
+                world.collider_set.insert(c);
+                world.query_pipeline.update(&world.collider_set);
+                blocks.push(ArenaBlock {
+                    at: Vec3::new(pos.x, pos.y, pos.z),
+                    half: Vec3::new(half.x, half.y, half.z),
+                });
+            }
+            ArenaKind::Crate => {
+                // Vault-height box 2.9 m ahead along -Z
+                let half = vector![1.2, 0.55, 0.55];
+                let pos = vector![0.0, 0.55, -2.90];
+                let c = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .translation(pos)
+                    .friction(1.0)
+                    .restitution(0.0)
+                    .collision_groups(InteractionGroups::new(Group::GROUP_2, Group::ALL))
+                    .build();
+                world.collider_set.insert(c);
+                world.query_pipeline.update(&world.collider_set);
+                blocks.push(ArenaBlock {
+                    at: Vec3::new(pos.x, pos.y, pos.z),
+                    half: Vec3::new(half.x, half.y, half.z),
+                });
+            }
+        }
+
+        // Brief standing warm-up so feet settle onto the floor cleanly
+        for _ in 0..18 {
+            world.step(DT, LimbInput::default());
+        }
+
+        let mut frames = Vec::with_capacity(240);
+        let approach_steps = (self.approach.duration * FPS).round().max(1.0) as usize;
+        let approach_move = self.approach.kind.move_input();
+        let mut metrics = TrickMetrics {
+            min_head_clearance: f32::INFINITY,
+            trick_start_s: approach_steps as f32 * DT,
+            ..Default::default()
+        };
+
+        let push_frame = |w: &ParkourWorld, telem: &PhysicsTelemetry, out: &mut Vec<TrickSimFrame>| {
+            let pose = w.rendered_bones();
+            let air = !telem.feet_grounded && !telem.hands_grounded;
+            out.push(TrickSimFrame {
+                pose,
+                planted: w.foot_floor_contacts(),
+                air,
+                phase_idx: w.trick_program.current_phase_idx(),
+                phase_name: w.trick_program.current_phase_name().map(str::to_string),
+                pelvis_pos: telem.pelvis_pos,
+            });
+        };
+
+        // 1. Approach locomotion
+        let mut last_telem = world.compute_telemetry();
+        for _ in 0..approach_steps {
+            let input = LimbInput {
+                move_dir: [0.0, approach_move],
+                ..Default::default()
+            };
+            last_telem = world.step(DT, input);
+            push_frame(&world, &last_telem, &mut frames);
+        }
+
+        // 2. Execute trick program + landing settle window
+        let launch_yaw = world.facing_yaw;
+        let launch_fwd = vector![-launch_yaw.sin(), 0.0, -launch_yaw.cos()];
+        let launch_right = vector![launch_yaw.cos(), 0.0, -launch_yaw.sin()];
+        world.trick_program.start(self.clone());
+
+        let mut post_done_time = 0.0_f32;
+        let mut cur_air_run = 0.0_f32;
+        let mut flip_rad = 0.0_f32;
+        let mut twist_rad = 0.0_f32;
+        let mut roll_rad = 0.0_f32;
+        let mut trick_ended = false;
+        let max_trick_steps = (3.4 * FPS) as usize;
+
+        for step_i in 0..max_trick_steps {
+            let active = world.trick_program.is_active();
+            let input = LimbInput::default();
+            last_telem = world.step(DT, input);
+            push_frame(&world, &last_telem, &mut frames);
+
+            let pelvis_h = last_telem.pelvis_pos[1] - last_telem.ground_y;
+            if pelvis_h > metrics.apex_height {
+                metrics.apex_height = pelvis_h;
+            }
+            let head_clear = last_telem.head_pos[1] - last_telem.ground_y;
+            if head_clear < metrics.min_head_clearance {
+                metrics.min_head_clearance = head_clear;
+            }
+            if last_telem.hands_grounded && (active || !trick_ended) {
+                metrics.hand_touched = true;
+            }
+
+            let airborne = !last_telem.feet_grounded && !last_telem.hands_grounded;
+            if airborne {
+                cur_air_run += DT;
+                if cur_air_run > metrics.air_time {
+                    metrics.air_time = cur_air_run;
+                }
+            } else {
+                cur_air_run = 0.0;
+            }
+
+            if active || airborne {
+                let w = vector![
+                    last_telem.pelvis_angvel[0],
+                    last_telem.pelvis_angvel[1],
+                    last_telem.pelvis_angvel[2]
+                ];
+                flip_rad += w.dot(&(-launch_right)) * DT;
+                twist_rad += w.y * DT;
+                roll_rad += w.dot(&launch_fwd) * DT;
+            }
+
+            if !world.trick_program.is_active() {
+                if !trick_ended {
+                    trick_ended = true;
+                    metrics.trick_end_s = (approach_steps + step_i + 1) as f32 * DT;
+                }
+                post_done_time += DT;
+                if post_done_time >= 0.65 {
+                    break;
+                }
+            }
+        }
+
+        if !trick_ended {
+            metrics.trick_end_s = frames.len() as f32 * DT;
+        }
+        if !metrics.min_head_clearance.is_finite() {
+            metrics.min_head_clearance = 1.5;
+        }
+        metrics.total_flip_deg = flip_rad.to_degrees();
+        metrics.total_twist_deg = twist_rad.to_degrees();
+        metrics.total_roll_deg = roll_rad.to_degrees();
+        metrics.final_torso_up = last_telem.torso_up_dot;
+        metrics.fell = world.fall.phase != FallPhase::None;
+        metrics.landed_on_feet =
+            !metrics.fell && last_telem.feet_grounded && last_telem.torso_up_dot > 0.65;
+        metrics.push_blocked_count = world.trick_program.push_blocked_count;
+
+        TrickSimResult {
+            frames,
+            blocks,
+            metrics,
+            launch_ray: world.trick_program.last_launch_ray,
+        }
+    }
+
+    /// Fast headless physics optimizer: tunes the primary push phase's vertical takeoff speed,
+    /// dominant spin axis, and subsequent air-phase timing within human athletic bounds to stick
+    /// a clean upright landing on both feet.
+    pub fn auto_tune(&self) -> (Self, TrickMetrics) {
+        let mut best = self.clone();
+        let mut best_sim = best.simulate();
+        let mut best_score = score_trick(&best_sim.metrics, self);
+
+        let Some(push_idx) = best
+            .phases
+            .iter()
+            .position(|p| p.push.is_some() && p.contact.allows_push())
+        else {
+            return (best, best_sim.metrics);
+        };
+        let air_idx = best
+            .phases
+            .iter()
+            .enumerate()
+            .skip(push_idx + 1)
+            .find(|(_, p)| p.contact == ContactMode::None)
+            .map(|(i, _)| i);
+
+        // Identify the primary rotation axis from the authored push
+        let orig_push = best.phases[push_idx].push.unwrap();
+        let axis = if orig_push.flip.abs() >= orig_push.roll.abs()
+            && orig_push.flip.abs() >= orig_push.twist.abs()
+        {
+            0 // flip
+        } else if orig_push.roll.abs() >= orig_push.twist.abs() {
+            1 // roll
+        } else {
+            2 // twist
+        };
+
+        // Coarse-to-fine coordinate search (fast: ~28-36 rollouts total)
+        let steps: &[(f32, f32, f32)] = &[(0.45, 0.90, 0.06), (0.20, 0.40, 0.03), (0.08, 0.16, 0.015)];
+        for &(du, ds, dt) in steps {
+            for _round in 0..2 {
+                let mut improved = false;
+                // 1. Tune upward takeoff speed
+                for delta in [-du, du] {
+                    let mut cand = best.clone();
+                    if let Some(p) = &mut cand.phases[push_idx].push {
+                        p.up = (p.up + delta).clamp(3.0, 6.4);
+                    }
+                    let sim = cand.simulate();
+                    let sc = score_trick(&sim.metrics, self);
+                    if sc > best_score {
+                        best = cand;
+                        best_sim = sim;
+                        best_score = sc;
+                        improved = true;
+                    }
+                }
+                // 2. Tune dominant spin rate
+                for delta in [-ds, ds] {
+                    let mut cand = best.clone();
+                    if let Some(p) = &mut cand.phases[push_idx].push {
+                        match axis {
+                            0 => p.flip = (p.flip + delta).clamp(-10.5, 10.5),
+                            1 => p.roll = (p.roll + delta).clamp(-10.5, 10.5),
+                            _ => p.twist = (p.twist + delta).clamp(-9.5, 9.5),
+                        }
+                    }
+                    let sim = cand.simulate();
+                    let sc = score_trick(&sim.metrics, self);
+                    if sc > best_score {
+                        best = cand;
+                        best_sim = sim;
+                        best_score = sc;
+                        improved = true;
+                    }
+                }
+                // 3. Tune tuck/air phase duration if present
+                if let Some(ai) = air_idx {
+                    for delta in [-dt, dt] {
+                        let mut cand = best.clone();
+                        let exit = cand.phases[ai].exit;
+                        cand.phases[ai].exit = match exit {
+                            PhaseExit::Time(t) => PhaseExit::Time((t + delta).clamp(0.14, 0.75)),
+                            PhaseExit::UprightOr(t) => {
+                                PhaseExit::UprightOr((t + delta).clamp(0.20, 0.90))
+                            }
+                            other => other,
+                        };
+                        let sim = cand.simulate();
+                        let sc = score_trick(&sim.metrics, self);
+                        if sc > best_score {
+                            best = cand;
+                            best_sim = sim;
+                            best_score = sc;
+                            improved = true;
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+        }
+
+        (best, best_sim.metrics)
+    }
+}
+
+fn score_trick(m: &TrickMetrics, reference: &TrickProgram) -> f32 {
+    let mut s = 0.0_f32;
+    if m.landed_on_feet {
+        s += 120.0;
+    }
+    if m.fell {
+        s -= 80.0;
+    }
+    s += m.final_torso_up * 35.0;
+    // Reward hitting ~360 deg on the authored primary axis
+    let wants_flip = reference
+        .phases
+        .iter()
+        .any(|p| p.push.is_some_and(|u| u.flip.abs() > 2.0));
+    let wants_roll = reference
+        .phases
+        .iter()
+        .any(|p| p.push.is_some_and(|u| u.roll.abs() > 2.0));
+    if wants_flip {
+        let err = (m.total_flip_deg.abs() - 360.0).abs();
+        s += (60.0 - err * 0.45).max(-60.0);
+    }
+    if wants_roll {
+        let err = (m.total_roll_deg.abs() - 360.0).abs();
+        s += (60.0 - err * 0.45).max(-60.0);
+        // Aerial / no-hands roll strongly prefers zero hand touch
+        let uses_hands = reference.phases.iter().any(|p| {
+            matches!(
+                p.contact,
+                ContactMode::BothHands | ContactMode::LeftHand | ContactMode::RightHand
+            )
+        });
+        if !uses_hands && m.hand_touched {
+            s -= 45.0;
+        }
+    }
+    if m.min_head_clearance < 0.25 {
+        s -= (0.25 - m.min_head_clearance) * 200.0;
+    }
+    s += (m.air_time.min(0.85)) * 18.0;
+    s -= m.push_blocked_count as f32 * 50.0;
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trick_program_round_trips_parse_and_serialize() {
+        let orig = TrickProgram::blank("test_flip", "Test Front Flip");
+        let text = orig.to_text();
+        let parsed = TrickProgram::parse(&text).expect("valid trick text");
+        assert_eq!(parsed.id, "test_flip");
+        assert_eq!(parsed.title, "Test Front Flip");
+        assert_eq!(parsed.phases.len(), orig.phases.len());
+        assert_eq!(parsed.to_text(), text);
+    }
+
+    #[test]
+    fn trick_program_rejects_bad_ids_and_unknown_records() {
+        assert!(TrickProgram::parse("id,../escape\nphase,a\n").is_err());
+        assert!(TrickProgram::parse("id,ok\n").is_err());
+        assert!(TrickProgram::parse("id,ok\nphase,a,until=bogus:1\n").is_err());
+    }
+
+    #[test]
+    fn midair_push_with_no_contact_is_strictly_blocked() {
+        let text = "\
+id,air_cheat
+title,Air Cheat Attempt
+approach,stand,0.20,flat
+phase,air_push,until=time:0.20,contact=none,stiffness=1.0
+  push,up=6.0,fwd=3.0,side=0.0,flip=9.0,twist=0.0,roll=0.0,duration=0.08
+";
+        let prog = TrickProgram::parse(text).unwrap();
+        let sim = prog.simulate();
+        assert_eq!(sim.metrics.push_blocked_count, 1);
+        assert!(
+            sim.metrics.apex_height < 1.15,
+            "midair push without contact must not launch the athlete (apex={})",
+            sim.metrics.apex_height
+        );
+        assert!(
+            sim.metrics.total_flip_deg.abs() < 25.0,
+            "midair push without contact must not inject flip spin (flip={})",
+            sim.metrics.total_flip_deg
+        );
+    }
+}

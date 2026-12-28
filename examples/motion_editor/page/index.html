@@ -16,6 +16,7 @@
   <span id="state" role="status">Loading</span>
   <button id="undo" title="Undo (Ctrl or Cmd + Z)">Undo</button>
   <button id="redo" title="Redo (Ctrl or Cmd + Shift + Z)">Redo</button>
+  <button id="show-studio" title="Create and tune custom physics trick programs (assets/tricks/*.trick)">Trick Studio</button>
   <button id="show-check" title="Compare every movement with its approved version">Check for regressions</button>
   <button id="save" class="main" title="Save (Ctrl or Cmd + S)" disabled>Save to file</button>
 </header>
@@ -107,8 +108,93 @@
   <div id="check-rest"></div>
   <p id="check-credit" class="small"></p>
 </div>
+<section id="studio" hidden aria-label="Trick Studio">
+  <nav id="studio-nav" aria-label="Custom tricks">
+    <div class="studio-nav-head">
+      <h3>Custom tricks</h3>
+      <button id="studio-new" class="main" title="Create a new data-driven physics trick">+ New</button>
+    </div>
+    <div id="studio-list"></div>
+    <div class="studio-nav-actions">
+      <button id="studio-clone" title="Duplicate the selected trick">Clone</button>
+      <button id="studio-delete" title="Delete this .trick file">Delete</button>
+    </div>
+    <p class="small studio-dir-note">Saved in <code>assets/tricks/*.trick</code> — 100% Rapier physics, no keyframe overrides.</p>
+  </nav>
+  <section id="studio-center">
+    <div id="studio-stage-wrap">
+      <canvas id="studio-stage"></canvas>
+      <div id="studio-phase-overlay"></div>
+    </div>
+    <div id="studio-timeline" aria-label="Phase execution timeline"></div>
+    <div id="studio-transport">
+      <button id="studio-play">Pause</button>
+      <div class="group" id="studio-speeds">
+        <button data-speed="1" aria-pressed="true">1x</button>
+        <button data-speed="0.25" aria-pressed="false">0.25x</button>
+      </div>
+      <input id="studio-scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Trick time">
+      <output id="studio-moment">0.00 s</output>
+      <div class="group" id="studio-views">
+        <button data-view="side">Side</button>
+        <button data-view="threeq" aria-pressed="true">3/4</button>
+        <button data-view="front">Front</button>
+        <button data-view="back">Back</button>
+      </div>
+    </div>
+    <section id="studio-phases-box">
+      <div class="studio-bar">
+        <h2>Phases</h2>
+        <div id="studio-phase-tabs" role="tablist"></div>
+        <div class="grow"></div>
+        <button id="studio-add-phase">+ Phase</button>
+        <button id="studio-dup-phase" title="Duplicate selected phase">Dup</button>
+        <button id="studio-move-left" title="Move phase earlier">&larr;</button>
+        <button id="studio-move-right" title="Move phase later">&rarr;</button>
+        <button id="studio-del-phase" title="Remove selected phase">&minus;</button>
+      </div>
+      <div id="studio-phase-editor"></div>
+    </section>
+  </section>
+  <aside id="studio-aside">
+    <section id="studio-verdict-box">
+      <div class="studio-verdict-head">
+        <h2>Physics evaluation</h2>
+        <span id="studio-verdict" class="badge NEW">Ready</span>
+      </div>
+      <div id="studio-flags"></div>
+      <table id="studio-metrics"></table>
+      <div class="studio-assist-row">
+        <button id="studio-autotune" class="main" title="Run headless physics search to stick a clean landing">Auto-Tune Landing</button>
+        <button id="studio-save" title="Save assets/tricks/<id>.trick">Save .trick</button>
+      </div>
+      <p id="studio-status" class="small"></p>
+    </section>
+    <section id="studio-meta-box">
+      <h2>Trick &amp; approach</h2>
+      <div class="studio-form">
+        <label>ID <input id="studio-id" type="text" placeholder="my_trick"></label>
+        <label>Title <input id="studio-title" type="text" placeholder="My Custom Trick"></label>
+        <label>Notes <input id="studio-desc" type="text" placeholder="Short description"></label>
+        <div class="studio-row-3">
+          <label>Approach <select id="studio-approach"></select></label>
+          <label>Run-up (s) <input id="studio-approach-dur" type="number" min="0.1" max="3.0" step="0.05"></label>
+          <label>Arena <select id="studio-arena"></select></label>
+        </div>
+      </div>
+    </section>
+    <details>
+      <summary>Source <code>.trick</code> file</summary>
+      <textarea id="studio-source" rows="12" spellcheck="false"></textarea>
+      <div class="studio-source-actions">
+        <button id="studio-apply-source">Apply text</button>
+      </div>
+    </details>
+  </aside>
+</section>
 <script src="/editor.js"></script>
 <script src="/play.js"></script>
 <script src="/check.js"></script>
+<script src="/tricks.js"></script>
 </body>
 </html>

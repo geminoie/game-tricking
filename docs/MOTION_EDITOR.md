@@ -143,6 +143,19 @@ When the running code itself changes, saved offsets sit on top of the new motion
 
 "Copy the recorded curve" works for the jog only, because edits copied from the sprint recording would put a changed copy of it into this repository.
 
+## Trick Studio (authoring custom physics tricks)
+
+Click **Trick Studio** in the top bar (or open `#studio`) to create, clone, tune, and save brand-new data-driven tricks under `assets/tricks/*.trick` without writing Rust code.
+
+Each `.trick` file defines an approach (`stand`, `walk`, `jog`, `sprint`, and optional `flat`, `wall`, or `crate` arena) followed by an ordered list of **event-gated physical phases** (`gather`, `push`, `tuck`, `open`, etc.):
+
+- **Exit conditions:** advance phases on real physical events (`time`, `airborne_or`, `grounded_or`, `hand_down_or`, `inverted_or`, `upright_or`, `apex_or`, `height_below`), not just fixed seconds.
+- **Physics-honest contacts & pushes:** takeoff impulses (`up`, `fwd`, `side`, `flip`, `twist`, `roll`, `duration`) are clamped to human athletic bounds and **only fire when the phase declares a real surface contact** (`both_feet`, `single_foot_left`, `single_foot_right`, `both_hands`, `left_hand`, `right_hand`, `wall_foot`) and that limb physically touches a surface. Midair phases (`contact=none`) strictly conserve angular momentum.
+- **21-DOF anatomical pose targets + muscle stiffness:** every phase controls core, head, arms, legs, axial limb roll, grounded hip height, blend time, and per-phase motor stiffness.
+- **Auto-Tune Landing:** runs a fast headless Rapier search over takeoff height, spin rate, and air-phase timing to find physically valid parameters that stick a clean upright landing on feet.
+
+Ships with three verified pure-physics starter tricks (`assets/tricks/webster.trick`, `aerial.trick`, and `gainer_flash.trick`), tested by `tests/trick_program_tests.rs`.
+
 ## What can't be edited here yet
 
 - A foot while it is planted on the ground during a stride, setting off, stopping, turning, stepping over a pallet, or getting up: planted feet stay locked so they never slide. Change the hip height, the swinging leg, the landing spot, the distance between the feet, or the time on the ground instead.
