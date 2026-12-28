@@ -34,13 +34,17 @@ pub const TRAITS: &[Trait] = &[
     t("take_off_lean", "Trunk leans forward at take-off", "°", 0),
     t("air_time", "Time in the air", "s", 2),
     t("hips_rise", "Hips rise after take-off", "cm", 0),
+    t("early_fold", "Hips folded 0.1 s after take-off (negative: arched)", "°", 0),
     t("tuck_hips", "Tightest fold at the hips", "°", 0),
     t("tuck_knees", "Tightest knee bend in the air", "°", 0),
+    t("elbows_out", "Elbows away from the trunk while upside down (90 is shoulder height)", "°", 0),
     t("turned_quarter", "Body turned after 1/4 of the flight", "°", 0),
     t("turned_half", "Body turned after 1/2 of the flight", "°", 0),
     t("turned_three_quarters", "Body turned after 3/4 of the flight", "°", 0),
+    t("late_unfold", "Hips open in the last 0.15 s before touchdown", "°", 0),
     t("touchdown_lean", "Trunk leans forward at touchdown", "°", 0),
     t("landing_knee", "Deepest knee bend after touchdown", "°", 0),
+    t("arms_after", "Arms swing back after touchdown (0: stay in front)", "°", 0),
     t("pose_wind_up", "Joints off the nearest person's before take-off", "cm", 1),
     t("pose_air", "Joints off the nearest person's in the air", "cm", 1),
     t("pose_landing", "Joints off the nearest person's after touchdown", "cm", 1),
@@ -164,6 +168,23 @@ fn arms(j: &[Vec3; N]) -> f32 {
     0.5 * (each[0] + each[1])
 }
 
+/// How far the hips are folded, both together: 0 standing straight, 90 sitting, below 0 arched.
+fn folded(j: &[Vec3; N]) -> f32 {
+    let up = trunk(j).normalize_or(Vec3::Y);
+    let front = up.cross(right(j)).normalize_or(Vec3::NEG_Z);
+    let each = [0, 1].map(|s| {
+        let d = j[KNEE[s]] - j[HIP[s]];
+        d.dot(front).atan2(-d.dot(up)).to_degrees()
+    });
+    0.5 * (each[0] + each[1])
+}
+
+/// The upper arms away from the trunk, to whichever side: 0 along it, 90 at shoulder height.
+fn elbows(j: &[Vec3; N]) -> f32 {
+    let down = -trunk(j);
+    0.5 * [0, 1].iter().map(|&s| down.angle_between(j[ELBOW[s]] - j[SHOULDER[s]]).to_degrees()).sum::<f32>()
+}
+
 fn trunk(j: &[Vec3; N]) -> Vec3 {
     j[NECK] - hips(j)
 }
@@ -251,6 +272,7 @@ pub fn traits(track: &Track, f: Flight) -> Vec<(&'static str, f32)> {
         path.windows(2).map(|w| turn_between(&w[0], &w[1], axis)).sum::<f32>().to_degrees()
     };
     let whole = turned(1.0);
+    let part = |share: f32| f.off + share * (f.on - f.off);
     vec![
         ("wind_up_knee", most(&mut over(f.off - WIND_UP, f.off).map(knees))),
         ("arms_back", most(&mut over(f.off - WIND_UP, f.off).map(|j| -arms(&j)))),
@@ -258,13 +280,17 @@ pub fn traits(track: &Track, f: Flight) -> Vec<(&'static str, f32)> {
         ("take_off_lean", lean(&start)),
         ("air_time", f.on - f.off),
         ("hips_rise", 100.0 * (most(&mut over(f.off, f.on).map(|j| hips(&j).y)) - hips(&start).y)),
+        ("early_fold", folded(&at(f.off + 0.1))),
         ("tuck_hips", most(&mut over(f.off, f.on).map(fold))),
         ("tuck_knees", most(&mut over(f.off, f.on).map(knees))),
+        ("elbows_out", most(&mut over(part(0.45), part(0.65)).map(|j| elbows(&j)))),
         ("turned_quarter", turned(0.25) * whole.signum()),
         ("turned_half", turned(0.5) * whole.signum()),
         ("turned_three_quarters", turned(0.75) * whole.signum()),
+        ("late_unfold", folded(&at(f.on - 0.15)) - folded(&at(f.on))),
         ("touchdown_lean", lean(&at(f.on))),
         ("landing_knee", most(&mut over(f.on, f.on + SETTLE).map(knees))),
+        ("arms_after", most(&mut over(f.on, f.on + SETTLE).map(|j| -arms(&j))).max(0.0)),
     ]
 }
 
@@ -480,6 +506,45 @@ mod tests {
         assert!(arms.contains(&"arms_up"), "{arms:?}");
         let legs = off(&|p| [14, 15, 16, 18, 19, 20].into_iter().for_each(|b| p.rot[b] = p.rot[if b < 17 { 13 } else { 17 }]));
         assert!(legs.contains(&"tuck_knees") && legs.contains(&"wind_up_knee"), "{legs:?}");
+    }
+
+    /// The faults that the pictures of the game's back flip showed, put into a real one: the number
+    /// that is named after each finds it.
+    #[test]
+    fn each_fault_seen_in_the_pictures_has_its_number() {
+        let req = &scenes(&["back-flip".into()]).unwrap()[0].0;
+        let all = people("back-flip");
+        let f = all[0].flight;
+        let found = |from: f32, to: f32, spoil: &dyn Fn(&mut BonePose)| {
+            let mut track = all[0].track.clone();
+            for (_, frame) in track.frames.iter_mut().enumerate().filter(|(i, _)| (from..=to).contains(&(*i as f32 / FPS))) {
+                spoil(&mut frame.pose);
+            }
+            let g = flight(&track).unwrap();
+            assert!((g.off - f.off).abs() < 0.03 && (g.on - f.on).abs() < 0.03);
+            let off = compare(req, &track, &all, &Gaps::default()).unwrap();
+            off.iter().filter(|l| l.worse()).map(|l| l.key).collect::<Vec<_>>()
+        };
+        // Bones turned like the chest point straight down along it.
+        let (left, right, legs) = (6..=8, 10..=12, 13..=20);
+        let arms = |p: &mut BonePose, l: Quat, r: Quat| {
+            left.clone().for_each(|b| p.rot[b] = p.rot[2] * l);
+            right.clone().for_each(|b| p.rot[b] = p.rot[2] * r);
+        };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let mid = 0.5 * (f.off + f.on);
+        for (key, got) in [
+            ("early_fold", found(f.off + 0.07, f.off + 0.13, &|p| legs.clone().for_each(|b| p.rot[b] = p.rot[0]))),
+            ("elbows_out", found(mid - 0.05, mid + 0.1, &|p| arms(p, Quat::from_rotation_z(-quarter), Quat::from_rotation_z(quarter)))),
+            // The upper body stands up over the legs.
+            ("late_unfold", found(f.on - 0.05, f.on + 0.05, &|p| {
+                let up = Quat::from_axis_angle(p.rot[0] * Vec3::X, 0.8 * quarter);
+                (0..=12).for_each(|b| p.rot[b] = up * p.rot[b]);
+            })),
+            ("arms_after", found(f.on + 0.1, f.on + 0.4, &|p| arms(p, Quat::from_rotation_x(-0.9 * quarter), Quat::from_rotation_x(-0.9 * quarter)))),
+        ] {
+            assert!(got.contains(&key), "{key}: {got:?}");
+        }
     }
 
     #[test]

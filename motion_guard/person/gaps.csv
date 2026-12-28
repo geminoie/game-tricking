@@ -17,6 +17,10 @@ front-flip,pose_landing,32.21
 back-flip,arms_up,59.93
 back-flip,hips_rise,52.71
 back-flip,touchdown_lean,65.50
+back-flip,early_fold,62.46
+back-flip,elbows_out,50.94
+back-flip,late_unfold,35.59
+back-flip,arms_after,54.88
 back-flip,pose_wind_up,23.56
 back-flip,pose_air,21.29
 back-flip,pose_landing,35.26

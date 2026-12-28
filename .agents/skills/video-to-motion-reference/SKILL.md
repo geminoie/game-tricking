@@ -175,14 +175,21 @@ script: `length - 4 * (last - t)`.
 The arm and leg away from the film's camera are the least certain part of the person. Where only they differ, look at the film.
 
 **Write down what you saw** for each of the four, in a viewer's words, and next to it whether a number caught it. What no number
-caught is the reason for this step: report it, and if it can be measured, propose a number for `TRAITS`.
+caught is the reason for this step: report it, and if it can be measured, propose a number for it.
 
-On Dec 28, 2026 the pictures of the back flip showed these. The numbers only had them as part of an average, or not at all:
+**Measure before you name a fault.** A stick figure is flat, and a limb can hide behind the trunk. On Dec 28, 2026 the pictures
+of the back flip showed four faults that no number named. Each has one now:
 
-- After landing, both arms swing back and up behind the body to shoulder height. The person keeps them in front.
-- Upside down, the right elbow points out behind the back, where the person reaches for the knees.
-- Just after take-off the body is straight as a board, where the person's hips are already folding.
-- The trunk stands up all at once, in the last 0.15 s before touchdown. The number only says that it is upright when it lands.
+| Seen in the pictures | Number | Game | Four real takes |
+|---|---|---|---|
+| Just after take-off the body is straight as a board. | `early_fold` | -20° | 43° to 58° |
+| Upside down, the elbows are out to the sides at shoulder height. It looked as if only the right one were, behind the back: the left one was hidden. | `elbows_out` | 97° | 23° to 46° |
+| The trunk stands up all at once before touchdown. It is the hips that open: the trunk itself turns only a third faster than a person's. | `late_unfold` | 63° | -14° to 27° |
+| After landing, both arms swing back and up behind the body. | `arms_after` | 81° | 0° to 26° |
+
+To add one: measure the game and every take on file first, choose what tells them apart clearly, and add it to `TRAITS` and `traits()`.
+The margin must let each real take pass beside the others and must not flag nudged starts of the game. Then put the fault into a real take
+in the test `each_fault_seen_in_the_pictures_has_its_number`, and only then run `note-gaps`.
 
 ## 7. Check that it catches something
 
